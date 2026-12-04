@@ -571,15 +571,18 @@ function vInicio() {
   const libreLabel = futuro ? 'Libre proyectado para el mes' : esHoy ? 'Libre para gastar hasta fin de mes' : 'Cómo cerró el mes';
   const libreVal = esHoy || futuro ? r.libre : r.cierreReal;
   html += `<section class="card col" style="padding:20px;gap:14px;background:var(--hero)">
-    <div class="col" style="gap:4px"><span class="lbl">${libreLabel}</span>
-    <span class="num" style="font-size:40px;font-weight:700;color:${libreVal < 0 ? 'var(--over)' : 'var(--ok)'}">${fmt(libreVal)}</span>
-    ${esHoy && libreVal > 0 ? `<span style="font-size:14px;color:var(--tx2)">≈ <b class="num">${fmt(libreVal / diasRest)}</b> por día · ${diasRest === 1 ? 'queda 1 día' : 'quedan ' + diasRest + ' días'}</span>` : ''}</div>
+    ${esHoy ? `<div class="col" style="gap:4px"><span class="lbl">Balance real</span>
+    <span class="num" style="font-size:40px;font-weight:700;color:${r.cierreReal < 0 ? 'var(--over)' : 'var(--ok)'}">${fmt(r.cierreReal)}</span>
+    <span style="font-size:12px;color:var(--mut)">Solo lo que cargaste: cobrado − gastado − ahorrado</span></div>
+    <div class="col" style="gap:2px;border-top:1px solid var(--line3);padding-top:12px"><span class="lbl">${libreLabel}</span>
+    <span class="num" style="font-size:18px;font-weight:600;color:${libreVal < 0 ? 'var(--over)' : 'var(--tx)'}">${fmt(libreVal)}</span>
+    ${libreVal > 0 ? `<span style="font-size:13px;color:var(--tx2)">≈ <b class="num">${fmt(libreVal / diasRest)}</b> por día · ${diasRest === 1 ? 'queda 1 día' : 'quedan ' + diasRest + ' días'}</span>` : ''}</div>` : `<div class="col" style="gap:4px"><span class="lbl">${libreLabel}</span>
+    <span class="num" style="font-size:40px;font-weight:700;color:${libreVal < 0 ? 'var(--over)' : 'var(--ok)'}">${fmt(libreVal)}</span></div>`}
     ${esHoy && r.noCobrado > 0 ? `<button class="row" style="gap:6px;font-size:12px;color:var(--mut);text-align:left" data-act="heroInfo" aria-expanded="${!!S.f.heroInfo}">Incluye ${fmtK(r.noCobrado).replace('M', ' M').replace('k', ' mil')} por cobrar ${svg('info', 14, 'currentColor', 2)}</button>${S.f.heroInfo ? `<div class="note">Ya descuenta tus gastos fijos, las cuotas y lo que planificaste ahorrar. Cuenta <b class="num">${fmt(r.noCobrado)}</b> de ingresos del mes que todavía no cobraste.</div>` : ''}` : ''}
     <div class="grid2" style="gap:12px">
       <div class="col" style="gap:6px"><span class="lbl">Cobrado</span><span class="num" style="font-size:16px;font-weight:600">${fmt(r.ingReal)}</span>${bar(r.ingPlan ? r.ingReal / r.ingPlan * 100 : 0, 'var(--ing)')}<span style="font-size:12px;color:var(--mut)">de ${fmt(r.ingPlan)}</span></div>
       <div class="col" style="gap:6px"><span class="lbl">Gastado</span><span class="num" style="font-size:16px;font-weight:600">${fmt(r.gasReal)}</span>${bar(r.gasPlan ? r.gasReal / r.gasPlan * 100 : 0, 'var(--gas)')}<span style="font-size:12px;color:var(--mut)">de ${fmt(r.gasPlan)}</span></div>
-    </div>
-    ${esHoy ? `<div class="between" style="border-top:1px solid var(--line3);padding-top:12px"><span class="lbl">Tenés hoy (solo lo cargado)</span><span class="num" style="font-size:18px;font-weight:700;color:${r.cierreReal < 0 ? 'var(--over)' : 'var(--tx)'}">${fmt(r.cierreReal)}</span></div>` : ''}</section>`;
+    </div></section>`;
   }
 
   // Sobrante del mes anterior
