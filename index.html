@@ -251,11 +251,13 @@ function sb() {
   return sbc;
 }
 const esRed = (e) => !e || e.status === 0 || /fetch|network|Failed|Load failed|timeout/i.test(e.message || '') || navigator.onLine === false;
+// Trae una tabla completa de a 1000 filas. El orden tiene que ser único (ej. mes + categoría):
+// si no, entre una página y otra Supabase puede devolver filas salteadas o repetidas.
 async function traerTodo(tabla, cols, orden) {
   const out = [];
   for (let desde = 0; ; desde += 1000) {
     let q = sb().from(tabla).select(cols).range(desde, desde + 999);
-    if (orden) q = q.order(orden);
+    orden.forEach((col) => { q = q.order(col); });
     const { data, error } = await q;
     if (error) throw error;
     out.push(...data);
@@ -264,9 +266,9 @@ async function traerTodo(tabla, cols, orden) {
 }
 async function sbCargar() {
   const [cs, ps, ms] = await Promise.all([
-    traerTodo('categorias', 'id,nombre,tipo,grupo,color,icono,orden,archivada,cuota_n,cuota_total,cuota_mes', 'orden'),
-    traerTodo('presupuesto', 'mes,categoria,monto,nota', 'mes'),
-    traerTodo('movimientos', 'id,fecha,tipo,categoria,monto,nota', 'fecha')
+    traerTodo('categorias', 'id,nombre,tipo,grupo,color,icono,orden,archivada,cuota_n,cuota_total,cuota_mes', ['orden', 'id']),
+    traerTodo('presupuesto', 'mes,categoria,monto,nota', ['mes', 'categoria']),
+    traerTodo('movimientos', 'id,fecha,tipo,categoria,monto,nota', ['fecha', 'id'])
   ]);
   return {
     categorias: cs.map((c) => ({ ...c, cuota_n: c.cuota_n || '', cuota_total: c.cuota_total || '', cuota_mes: c.cuota_mes || '' })),
