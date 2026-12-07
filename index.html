@@ -762,6 +762,7 @@ function vInicio() {
   if (S.queue.length && !S.syncing) html += `<div class="banner" style="background:var(--warn-bg);border:1px solid var(--warn-bd);color:var(--warn-tx)">${svg('wifi', 18, 'var(--warn)', 2)}<span style="flex:1">${S.queue.length} ${S.queue.length === 1 ? 'cambio guardado' : 'cambios guardados'} en el celu. Se mandan cuando haya señal.</span><button data-act="sync" style="font-weight:700;color:var(--warn)">Reintentar</button></div>`;
   if (S.error && S.error.startsWith('rechazo')) html += `<div class="banner" style="background:var(--err-bg);border:1px solid var(--err-bd);color:var(--err-tx)">${svg('info', 18, 'var(--over)', 2)}<span>La planilla rechazó un cambio (${esc(S.error.slice(8))}). El resto se guardó bien.</span></div>`;
 
+  if (esHoy) html += avisosTarjetas(mes);
   if (!S.data.categorias.length && !S.syncing) {
     html += `<div class="empty">${svg('star', 26, 'var(--mut)')}<b style="font-size:16px">¡Bienvenida/o!</b><span style="font-size:14px;color:var(--mut);line-height:1.45">Todavía no tenés categorías. Arrancá con unas básicas y después las cambiás como quieras.</span><button class="btn pri" style="width:auto;padding:0 20px;height:44px;font-size:14px" data-act="catsIniciales">Crear categorías básicas</button><button class="link" data-act="go" data-v="cats">Prefiero crearlas yo</button></div></div>`;
     return html;
@@ -778,7 +779,7 @@ function vInicio() {
   } else {
   const libreLabel = futuro ? 'Te quedaría según el plan' : esHoy ? 'Para gastar hasta fin de mes' : 'Balance del mes';
   const libreVal = esHoy ? r.libreCobrado : futuro ? (() => { const q = proyMes(mes); return q.ing - q.gas - q.aho; })() : r.cierreReal; // futuro: igual que Proyección
-  html += `<section class="card col" data-col="1" style="padding:20px;gap:14px;background:var(--hero)">
+  html += `<section class="card col" data-col="1" style="padding:20px;gap:14px;background:var(--hero)">${!futuro && !r.ingPlan && !r.ingReal ? `<div class="note" style="align-items:center">${svg('info', 16, 'var(--mut)', 2)}<span style="flex:1">Poné cuánto cobrás por mes para saber cuánto te queda.</span><button class="link" style="flex:none" data-act="editMes" data-v="${mes}">Poner sueldo</button></div>` : ''}
     ${esHoy ? `<div class="col" style="gap:4px"><button class="row lbl" style="gap:6px;text-align:left" data-act="balInfo" aria-expanded="${!!S.f.balInfo}">Balance real ${svg('info', 14, 'currentColor', 2)}</button>
     <span class="num" style="font-size:44px;font-weight:600;letter-spacing:-.045em;line-height:1.05;color:${r.cierreReal < 0 ? 'var(--over)' : 'var(--ok)'}">${fmt(r.cierreReal)}</span>
     ${S.f.balInfo ? '<div class="note">Cuenta solo lo que cargaste este mes: lo que cobraste, menos lo que gastaste y lo que apartaste. No mira lo proyectado.</div>' : ''}</div>
@@ -886,6 +887,19 @@ function tarjetasInicio(mes) {
   if (!filas.length) return '';
   return `<section class="card col" data-col="1" style="padding:16px;gap:4px"><div class="between" style="padding-bottom:4px"><span style="font-size:16px;font-weight:600">Tarjetas</span><span class="lbl">Resumen de ${esc(MESES[+mes.slice(5) - 1])}</span></div>
     <div class="list">${filas.map(({ t, ahora, prox }) => `<div class="item" style="padding:10px 0"><span class="ico" style="background:${tint(t.color)};color:${col(t.color)}">${svg('card', 18)}</span><span class="col" style="flex:1;gap:1px"><span style="font-size:14px;font-weight:600">${esc(t.nombre)}</span><span style="font-size:12px;color:var(--mut)">${ahora ? 'Vence el ' + t.vence : 'Este mes no vence nada'}${prox ? ' · el próximo: ' + fmt(prox) : ''}</span></span><span class="num" style="font-size:16px;font-weight:700;color:${ahora ? 'var(--gas)' : 'var(--mut)'}">${fmt(ahora)}</span></div>`).join('')}</div></section>`;
+}
+// Aviso arriba de Inicio: tarjetas que vencen en los próximos 5 días (se puede cerrar).
+function avisosTarjetas(mes) {
+  if (!f2()) return '';
+  reindex();
+  const dia = new Date().getDate();
+  return tarjetas().map((t) => {
+    const vd = Math.min(+t.vence, diasDelMes(mes)), falta = vd - dia, k = 'vto-' + mes + '-' + t.id;
+    const monto = (idx.tarj[mes] || []).filter((o) => o.t.id === t.id).reduce((a, o) => a + o.monto, 0);
+    if (falta < 0 || falta > 5 || !monto || S.dismiss[k]) return '';
+    const cuando = falta === 0 ? 'vence hoy' : falta === 1 ? 'vence mañana' : `vence en ${falta} días (el ${vd})`;
+    return `<div class="banner" style="background:var(--warn-bg);border:1px solid var(--warn-bd);color:var(--warn-tx)">${svg('card', 18, 'var(--warn)', 2)}<span style="flex:1">La <b>${esc(t.nombre)}</b> ${cuando}: <b class="num">${fmt(monto)}</b></span><button data-act="dismiss" data-k="${k}" aria-label="Cerrar aviso" style="color:var(--warn);display:flex">${svg('x', 16, 'currentColor', 2.2)}</button></div>`;
+  }).join('');
 }
 // Metas de ahorro: barra del color de la categoría con lo juntado y el porcentaje.
 function metasInicio() {
@@ -1304,7 +1318,10 @@ function repDatos(R) {
   const ids = cats(null, true).filter((c) => R.tipos[c.tipo] && (!R.sel || R.sel.includes(c.id))).map((c) => c.id);
   if (R.grupo === 'Categoría') return { filas: totalesCat(ids, meses).filter((o) => o.x || o.p).sort((x, y) => y.x - x.x).map((o) => ({ name: o.c.nombre, color: o.c.color, x: o.x, p: o.p })), meses };
   if (R.grupo === 'Mes') return { filas: meses.map((m) => ({ name: mesNombre(m, true), color: '#8DB8FF', x: ids.reduce((s, id) => s + real(m, id), 0), p: ids.reduce((s, id) => s + plan(m, id), 0) })), meses };
-  const sem = {}; S.data.movimientos.filter((m) => ids.includes(m.categoria) && m.fecha.slice(0, 7) >= a && m.fecha.slice(0, 7) <= b).forEach((m) => { const d = new Date(m.fecha + 'T12:00'); const l = new Date(d); l.setDate(d.getDate() - ((d.getDay() + 6) % 7)); const k = l.getFullYear() + '-' + pad(l.getMonth() + 1) + '-' + pad(l.getDate()); sem[k] = (sem[k] || 0) + (m.tipo === 'retiro' ? -m.monto : m.monto); });
+  const sem = {}, lunes = (iso) => { const d = new Date(iso + 'T12:00'), l = new Date(d); l.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return l.getFullYear() + '-' + pad(l.getMonth() + 1) + '-' + pad(l.getDate()); };
+  reindex(); const TJ = Object.fromEntries((S.data.tarjetas || []).map((t) => [t.id, t]));
+  S.data.movimientos.filter((m) => ids.includes(m.categoria) && !(m.tipo === 'gasto' && m.tarjeta && TJ[m.tarjeta]) && m.fecha.slice(0, 7) >= a && m.fecha.slice(0, 7) <= b).forEach((m) => { const k = lunes(m.fecha); sem[k] = (sem[k] || 0) + (m.tipo === 'retiro' ? -m.monto : m.monto); });
+  meses.forEach((mm) => (idx.tarj[mm] || []).filter((o) => ids.includes(o.m.categoria)).forEach((o) => { const k = lunes(mm + '-' + pad(Math.min(+o.t.vence, diasDelMes(mm)))); sem[k] = (sem[k] || 0) + o.monto; }));
   return { filas: Object.keys(sem).sort().map((k) => ({ name: 'Sem. ' + +k.slice(8) + '/' + +k.slice(5, 7), color: '#7FD8E0', x: sem[k], p: 0 })), meses, sinPlan: true };
 }
 function vReportes() {
@@ -1350,8 +1367,8 @@ function vCuotas() {
   const total = cu.reduce((s, o) => s + o.resta, 0), estMes = carga[0] || 0;
   const lib = proximaLiberacion(hoy);
   const sinCuotas = meses.find((m, i) => carga[i] === 0) || mesSum(meses[meses.length - 1] || hoy, 1);
-  return `<div class="page"><header class="row" style="gap:12px"><button class="iconbtn" data-act="go" data-v="inicio" aria-label="Volver">${svg('back', 20, 'currentColor', 2)}</button><h1 class="h1">Cuotas y créditos</h1></header>
-  ${!cu.length ? `<div class="empty">${svg('card', 26, 'var(--mut)')}<b>No tenés cuotas activas</b><span style="font-size:14px;color:var(--mut)">En Categorías, poné el tipo "Cuota" y el monto con el rango de meses.</span><button class="chip on" data-act="go" data-v="cats">Ir a Categorías</button></div></div>` : `
+  return `<div class="page"><header class="row" style="gap:12px"><button class="iconbtn" data-act="go" data-v="${esAncho() ? 'inicio' : 'mas'}" aria-label="Volver">${svg('back', 20, 'currentColor', 2)}</button><h1 class="h1">Cuotas y créditos</h1></header>
+  ${!cu.length ? `<div class="empty">${svg('card', 26, 'var(--mut)')}<b>No tenés cuotas activas</b><span style="font-size:14px;color:var(--mut);line-height:1.45">Acá van los préstamos y créditos que pagás en cuotas fijas: creá una categoría de tipo "Cuota" con el monto y los meses.${f2() ? ' Las compras con tarjeta en cuotas se ven en Inicio, en Tarjetas.' : ''}</span><button class="chip on" data-act="go" data-v="cats">Ir a Categorías</button></div></div>` : `
   <section class="card col" style="padding:20px;gap:14px;background:var(--hero2)">
     <div class="grid2" style="gap:12px"><div class="col" style="gap:4px"><span class="lbl">Pagás este mes</span><span class="num" style="font-size:24px;font-weight:700;color:var(--orange)">${fmt(estMes)}</span></div><div class="col" style="gap:4px"><span class="lbl">Te falta en total</span><span class="num" style="font-size:24px;font-weight:700">${fmt(total)}</span></div></div>
     <svg width="100%" viewBox="0 0 330 110" role="img" aria-label="Cuánto pagás de cuotas cada mes"><line x1="0" y1="86" x2="330" y2="86" style="stroke:var(--line3)"/>
