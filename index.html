@@ -1515,10 +1515,34 @@ function plCuentas(P) {
   return out.filter((x) => x.m > 0);
 }
 const plMeses = (P) => Math.max(1, difMeses(mesActual(), P.mes));
+// Fecha opcional del plan (en datos: desde y, en viajes, hasta). Sin fecha, el plan sigue con su mes.
+const esFecha = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || '');
+const fDia = (iso) => new Date(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10));
+const difDias = (a, b) => Math.round((fDia(b) - fDia(a)) / 864e5);
+const mesCorto = (iso) => MESES[+iso.slice(5, 7) - 1].slice(0, 3);
+function fechaPl(P) {
+  const D = P.datos || {}, a = D.desde, b = D.hasta;
+  if (!esFecha(a)) return mesNombre(P.mes);
+  const dia = (iso) => DIAS[fDia(iso).getDay()][0].toUpperCase() + DIAS[fDia(iso).getDay()].slice(1) + ' ' + +iso.slice(8, 10) + ' ' + mesCorto(iso);
+  if (P.tipo !== 'viaje' || !esFecha(b) || b <= a) return dia(a);
+  return a.slice(0, 7) === b.slice(0, 7) ? `${+a.slice(8, 10)} al ${+b.slice(8, 10)} ${mesCorto(b)}` : `${+a.slice(8, 10)} ${mesCorto(a)} al ${+b.slice(8, 10)} ${mesCorto(b)}`;
+}
+function faltaPl(P) {
+  const a = (P.datos || {}).desde; if (!esFecha(a) || P.archivado) return '';
+  const n = difDias(hoyISO(), a);
+  return n < 0 ? '' : n === 0 ? 'es hoy' : n === 1 ? 'es mañana' : 'faltan ' + n + ' días';
+}
+// En viajes, con salida y vuelta se completan solos los días y las noches.
+function plFechas(P) {
+  const D = P.datos;
+  if (esFecha(D.desde)) P.mes = D.desde.slice(0, 7);
+  if (P.tipo === 'viaje' && esFecha(D.desde) && esFecha(D.hasta) && D.hasta >= D.desde) { const n = difDias(D.desde, D.hasta); D.noches = String(n); D.dias = String(n + 1); plRecalc(D); }
+}
+const ordenPl = (P) => (esFecha((P.datos || {}).desde) ? P.datos.desde : P.mes + '-32');
 function vPlanes() {
-  const act = planesAct().sort((a, b) => (a.mes < b.mes ? -1 : 1)), arch = planes().filter((x) => x.archivado);
+  const act = planesAct().sort((a, b) => (ordenPl(a) < ordenPl(b) ? -1 : 1)), arch = planes().filter((x) => x.archivado);
   const card = (P) => { const [, ic] = PL_TIPOS[P.tipo] || PL_TIPOS.otro, T = plTotales(P), meta = P.datos.metaId && S.data.categorias.find((c) => c.id === P.datos.metaId); const falta = meta ? Math.max(0, T.total - juntado(meta)) : T.total;
-    return `<button class="item" style="padding:12px 0" data-act="abrirPlan" data-id="${esc(P.id)}"><span class="ico" style="background:var(--info-bg);color:var(--info-tx)">${svg(ic, 18)}</span><span class="col" style="flex:1;gap:2px;min-width:0;text-align:left"><span style="font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(P.nombre)}</span><span style="font-size:12px;color:var(--mut)">${esc(mesNombre(P.mes))}${falta && P.mes >= mesActual() && !P.archivado ? ' · ahorrá ' + fmt(Math.ceil(falta / plMeses(P) / 100) * 100) + ' por mes' : ''}</span></span><span class="num" style="font-size:15px;font-weight:700">${fmt(T.total)}</span></button>`; };
+    return `<button class="item" style="padding:12px 0" data-act="abrirPlan" data-id="${esc(P.id)}"><span class="ico" style="background:var(--info-bg);color:var(--info-tx)">${svg(ic, 18)}</span><span class="col" style="flex:1;gap:2px;min-width:0;text-align:left"><span style="font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(P.nombre)}</span><span style="font-size:12px;color:var(--mut)">${esc(fechaPl(P))}${faltaPl(P) ? ' · ' + faltaPl(P) : ''}${falta && P.mes >= mesActual() && !P.archivado ? ' · ahorrá ' + fmt(Math.ceil(falta / plMeses(P) / 100) * 100) + ' por mes' : ''}</span></span><span class="num" style="font-size:15px;font-weight:700">${fmt(T.total)}</span></button>`; };
   const aviso = !f3() ? `<div class="note">${svg('info', 16)}<span>Para guardar planes falta crear la tabla en Supabase (el SQL de la fase 3). Cuando la crees, tocá Sincronizar en Ajustes.</span></div>` : '';
   return `<div class="page"><header class="row" style="gap:12px"><button class="iconbtn" data-act="go" data-v="proy" aria-label="Volver">${svg('back', 20, 'currentColor', 2)}</button><h1 class="h1">Planes</h1>
     ${f3() ? `<button class="btn pri" style="margin-left:auto;width:auto;height:40px;padding:0 14px;font-size:14px;border-radius:12px" data-act="nuevoPlan">${svg('plus', 16, 'currentColor', 2.6)}Nuevo</button>` : ''}</header>
@@ -1527,21 +1551,29 @@ function vPlanes() {
     ${arch.length ? `<div class="col" style="gap:8px"><span class="lbl">Archivados</span><div class="card list" style="padding:2px 16px;opacity:.7">${arch.map(card).join('')}</div></div>` : ''}</div>`;
 }
 function sheetNuevoPlan() {
-  S.f.np = { tipo: 'viaje', nombre: '', mes: mesSum(mesActual(), 1) };
+  S.f.np = { tipo: 'viaje', nombre: '', mes: mesSum(mesActual(), 1), desde: '', hasta: '', soloMes: false };
   S.sheet = () => { const N = S.f.np; return `<span class="grab"></span><div class="between"><h2 class="h2" style="font-size:16px;font-weight:700">Nuevo plan</h2><button class="iconbtn" style="width:36px;height:36px;border-radius:12px;background:var(--raised);border:0" data-act="closeSheet" aria-label="Cerrar">${svg('x', 16, 'currentColor', 2.2)}</button></div>
     <div class="col" style="gap:8px">${Object.entries(PL_TIPOS).map(([k, [l, ic]]) => `<button class="row" style="gap:12px;padding:12px;border-radius:14px;text-align:left;background:${N.tipo === k ? 'var(--info-bg)' : 'var(--sunk)'};border:1px solid ${N.tipo === k ? 'var(--info-tx)' : 'var(--line)'}" data-act="npTipo" data-v="${k}">${svg(ic, 20, N.tipo === k ? 'var(--info-tx)' : 'var(--mut2)')}<span style="font-size:14px;font-weight:600">${l}</span></button>`).join('')}</div>
     <label class="fld"><span class="lbl">Nombre</span><input data-np="nombre" value="${esc(N.nombre)}" maxlength="60" placeholder="${N.tipo === 'viaje' ? 'Ej. Mar del Plata' : N.tipo === 'asado' ? 'Ej. Cumple de Juan' : 'Ej. Casamiento'}"></label>
-    <label class="fld"><span class="lbl">¿En qué mes?</span><input type="month" data-np="mes" value="${N.mes}"></label>
+    ${N.soloMes ? `<label class="fld"><span class="lbl">¿En qué mes?</span><input type="month" data-np="mes" value="${N.mes}"></label><button class="link" style="align-self:flex-start;font-size:13px" data-act="npSoloMes">Ya sé el día</button>`
+      : `${N.tipo === 'viaje' ? `<div class="grid2"><label class="fld"><span class="lbl">Salida</span><input type="date" data-np="desde" value="${N.desde}"></label><label class="fld"><span class="lbl">Vuelta</span><input type="date" data-np="hasta" value="${N.hasta}" min="${N.desde}"></label></div>`
+        : `<label class="fld"><span class="lbl">¿Qué día?</span><input type="date" data-np="desde" value="${N.desde}"></label>`}<button class="link" style="align-self:flex-start;font-size:13px" data-act="npSoloMes">Todavía no sé el día: elegir solo el mes</button>`}
     <div class="row savebar"><button class="btn pri" data-act="crearPlan">Crear plan</button></div>`; };
   renderLayer();
 }
 function crearPlan() {
   const N = S.f.np, nombre = N.nombre.trim();
   if (!nombre) { toast('Poné un nombre'); return; }
-  if (!/^\d{4}-\d{2}$/.test(N.mes)) { toast('Elegí el mes'); return; }
+  if (N.soloMes) { if (!/^\d{4}-\d{2}$/.test(N.mes)) { toast('Elegí el mes'); return; } }
+  else {
+    if (!esFecha(N.desde)) { toast(N.tipo === 'viaje' ? 'Elegí el día de salida' : 'Elegí el día'); return; }
+    if (N.tipo === 'viaje' && esFecha(N.hasta) && N.hasta < N.desde) { toast('La vuelta tiene que ser después de la salida'); return; }
+  }
   const datos = plantilla(N.tipo); plRecalc(datos);
+  if (!N.soloMes) { datos.desde = N.desde; if (N.tipo === 'viaje' && esFecha(N.hasta)) datos.hasta = N.hasta; }
   datos.gente = [{ n: (S.nombre || '').split(' ')[0] || 'Yo', pago: '' }];
   const P = { id: 'plan-' + uid().slice(-8), nombre: nombre.slice(0, 60), tipo: N.tipo, mes: N.mes, archivado: false, datos };
+  plFechas(P);
   S.sheet = null; S.f.np = null; enqueue({ a: 'guardarPlan', p: P }); abrirPlan(P.id);
 }
 function abrirPlan(id) { const P = planes().find((x) => x.id === id); if (!P) return; S.f.pl = JSON.parse(JSON.stringify(P)); S.f.pl.datos.items = S.f.pl.datos.items || []; go('plan'); }
@@ -1566,7 +1598,7 @@ function plResHtml() {
   const cat = D.catId && S.data.categorias.find((c) => c.id === D.catId), meta = D.metaId && S.data.categorias.find((c) => c.id === D.metaId);
   const gastado = cat ? S.data.movimientos.filter((m) => m.categoria === cat.id).reduce((a, m) => a + m.monto, 0) : 0;
   const j = meta ? juntado(meta) : 0, meses = plMeses(P), porMes = Math.ceil(Math.max(0, T.total - j) / meses / 100) * 100;
-  return `<section class="card col" style="padding:18px;gap:10px;background:var(--hero)"><div class="between"><span class="lbl">Total del plan</span><span class="tag">${esc(mesNombre(P.mes))}</span></div>
+  return `<section class="card col" style="padding:18px;gap:10px;background:var(--hero)"><div class="between"><span class="lbl">Total del plan</span><span class="tag">${esc(fechaPl(P))}</span></div>
       <span class="num" style="font-size:36px;font-weight:700;letter-spacing:-.03em">${fmt(T.total)}</span>
       ${T.imp ? `<span style="font-size:12px;color:var(--mut)">Incluye ${fmt(T.imp)} de imprevistos (10%)</span>` : ''}
       ${T.N > 1 ? `<span style="font-size:14px;color:var(--tx2)">Entre ${T.N} personas: <b class="num">${fmt(T.porPersona)}</b> cada una</span>` : ''}
@@ -1596,7 +1628,10 @@ function vPlan() {
   const campos = P.tipo === 'viaje' ? `<div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px">${num('personas', 'Personas')}${num('dias', 'Días')}${num('noches', 'Noches')}${num('auto', 'En el auto')}</div>`
     : P.tipo === 'asado' ? `<div class="grid2">${num('adultos', 'Adultos')}${num('ninos', 'Chicos')}</div>` : `<div class="grid2">${num('personas', 'Personas')}<span></span></div>`;
   return `<div class="page"><header class="row" style="gap:12px"><button class="iconbtn" data-act="cerrarPlan" aria-label="Volver">${svg('back', 20, 'currentColor', 2)}</button><span class="col" style="gap:0;min-width:0;flex:1"><span class="lbl">${esc(tl)}</span><input data-pl="nombre" value="${esc(P.nombre)}" maxlength="60" aria-label="Nombre del plan" style="background:none;border:0;outline:0;font-size:22px;font-weight:700;letter-spacing:-.02em;width:100%;color:var(--tx);padding:0"></span></header>
-    <section class="card col" style="padding:16px;gap:12px"><label class="fld"><span class="lbl">Mes</span><input type="month" data-pl="mes" value="${P.mes}"></label>${campos}</section>
+    <section class="card col" style="padding:16px;gap:12px">${P.tipo === 'viaje' ? `<div class="grid2"><label class="fld"><span class="lbl">Salida</span><input type="date" data-pl="desde" value="${esFecha(D.desde) ? D.desde : ''}"></label><label class="fld"><span class="lbl">Vuelta</span><input type="date" data-pl="hasta" value="${esFecha(D.hasta) ? D.hasta : ''}" min="${esFecha(D.desde) ? D.desde : ''}"></label></div>`
+      : `<label class="fld"><span class="lbl">Día</span><input type="date" data-pl="desde" value="${esFecha(D.desde) ? D.desde : ''}"></label>`}
+      ${esFecha(D.desde) ? `<span style="font-size:12px;color:var(--mut);margin-top:-4px">${esc(fechaPl(P))}${faltaPl(P) ? ' · ' + faltaPl(P) : ''}${P.tipo === 'viaje' && esFecha(D.hasta) && D.hasta >= D.desde ? ' · los días y las noches salen de las fechas' : ''}</span>` : `<label class="fld"><span class="lbl">O solo el mes, si todavía no sabés el día</span><input type="month" data-pl="mes" value="${P.mes}"></label>`}
+      ${P.tipo === 'viaje' && esFecha(D.desde) && esFecha(D.hasta) && D.hasta < D.desde ? `<span style="font-size:12px;color:var(--over)">La vuelta es antes de la salida.</span>` : ''}${campos}</section>
     <section class="card col" style="padding:4px 16px 14px"><div class="between" style="padding-top:12px"><span style="font-size:16px;font-weight:600">Gastos</span><span class="lbl">Subtotal <b id="plSub" class="num" style="color:var(--tx)">${fmt(plTotales(P).sub)}</b></span></div>
       ${D.items.map(plItemHtml).join('')}
       <div class="row" style="gap:14px;padding-top:12px;flex-wrap:wrap"><button class="link" data-act="plAgregar" data-v="f">${svg('plus', 14, 'currentColor', 2.4)} Gasto</button><button class="link" data-act="plAgregar" data-v="x">${svg('plus', 14, 'currentColor', 2.4)} Cantidad × precio</button>${P.tipo === 'viaje' && !D.items.some((i) => i.k === 'n') ? `<button class="link" data-act="plAgregar" data-v="n">${svg('plus', 14, 'currentColor', 2.4)} Nafta</button>` : ''}</div>
@@ -1612,6 +1647,7 @@ function plInput(el) {
     const k = el.dataset.pl;
     if (k === 'nombre') P.nombre = el.value.slice(0, 60) || P.nombre;
     else if (k === 'mes') { if (/^\d{4}-\d{2}$/.test(el.value)) P.mes = el.value; }
+    else if (k === 'desde' || k === 'hasta') { D[k] = esFecha(el.value) ? el.value : ''; plFechas(P); }
     else if (k === 'imprev') D.imprev = el.checked;
     else { D[k] = el.value.replace(/\D/g, '').slice(0, 4); el.value = D[k]; plRecalc(D); D.items.forEach((i, n) => { if (i.auto && !i.tocado) { const x = document.querySelector(`[data-pli="${n}"][data-plk="cant"]`); if (x) x.value = i.cant; } }); }
   } else if (el.dataset.pli !== undefined) {
@@ -1631,7 +1667,7 @@ function plInput(el) {
 }
 function plCompartir() {
   const P = S.f.pl, T = plTotales(P), cu = plCuentas(P), [tl] = PL_TIPOS[P.tipo] || PL_TIPOS.otro;
-  const lineas = [`${P.nombre} (${mesNombre(P.mes).toLowerCase()})`, ''];
+  const lineas = [`${P.nombre} (${fechaPl(P).toLowerCase()})`, ''];
   P.datos.items.filter((i) => plMonto(i)).forEach((i) => lineas.push(`• ${i.nombre || 'Gasto'}: ${fmt(plMonto(i))}`));
   if (T.imp) lineas.push(`• Imprevistos (10%): ${fmt(T.imp)}`);
   lineas.push('', `Total: ${fmt(T.total)}`);
@@ -2163,6 +2199,7 @@ const actions = {
   copiarLink: () => { try { navigator.clipboard.writeText(location.href.split('#')[0]); toast(esIOS() ? 'Link copiado: pegalo en Safari' : 'Link copiado: pegalo en Chrome'); } catch (e) { toast('Copiá el link de arriba y abrilo en Safari'); } },
   nuevoPlan: () => sheetNuevoPlan(),
   npTipo: (el) => { S.f.np.tipo = el.dataset.v; renderLayer(); },
+  npSoloMes: () => { S.f.np.soloMes = !S.f.np.soloMes; renderLayer(); },
   crearPlan: () => crearPlan(),
   abrirPlan: (el) => abrirPlan(el.dataset.id),
   cerrarPlan: () => { S.f.pl = null; go('planes'); },
@@ -2287,8 +2324,8 @@ function cambioMesCat(k, v, redibujar) {
 document.addEventListener('change', (e) => {
   const el = e.target;
   if (el.dataset.pm && S.f.pm) { pmExpr(el); return; }
-  if ((el.dataset.pl || el.dataset.pli !== undefined || el.dataset.plg !== undefined) && S.f.pl) { plInput(el); guardarPl(); if (el.type === 'month' || el.type === 'checkbox') { S.keepScroll = true; render(); } return; }
-  if (el.dataset.np && S.f.np) { S.f.np[el.dataset.np] = el.value; return; }
+  if ((el.dataset.pl || el.dataset.pli !== undefined || el.dataset.plg !== undefined) && S.f.pl) { plInput(el); guardarPl(); if (el.type === 'month' || el.type === 'date' || el.type === 'checkbox') { S.keepScroll = true; render(); } return; }
+  if (el.dataset.np && S.f.np) { S.f.np[el.dataset.np] = el.value; if (el.dataset.np === 'desde' && S.f.np.tipo === 'viaje') renderLayer(); return; }
   if (el.dataset.inf && S.f.inf && el.type === 'month') { S.f.inf[el.dataset.inf] = el.value; const pv = document.getElementById('infPrev'); if (pv) pv.innerHTML = infPreview(); return; }
   if (el.type !== 'month' && el.type !== 'date') return;
   if (el.dataset.ce && S.f.ce) { if (el.dataset.ce === 'cm') { S.f.ce.cm = el.value; const cr = document.getElementById('cuotaRes'); if (cr) cr.innerHTML = cuotaResumen(); } else cambioMesCat(el.dataset.ce, el.value, true); }
