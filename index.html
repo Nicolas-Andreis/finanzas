@@ -229,7 +229,7 @@ const IC = {
   wallet: 'M3 7h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 7l12-4v4M17 14h.01', gift: 'M4 11h16v10H4zM3 7h18v4H3zM12 7v14M12 7S10 3 8 3a2 2 0 0 0 0 4M12 7s2-4 4-4a2 2 0 0 1 0 4',
   clock: 'M12 7v5l3 2M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', arrow: 'M5 12h14M13 6l6 6-6 6', plus: 'M12 5v14M5 12h14',
   piggy: 'M4 10h16v10H4zM8 10V7a4 4 0 0 1 8 0v3M12 14v2', dot: 'M12 12h.01', more: 'M5 12h.01M12 12h.01M19 12h.01',
-  up: 'M12 19V5M5 12l7-7 7 7', trend: 'M3 17l6-6 4 4 8-8M15 7h6v6', list: 'M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01',
+  usd: 'M12 2v20M17 6.5C16 5 14.2 4.5 12 4.5c-2.8 0-4.5 1.4-4.5 3.5 0 4.8 9.5 2.6 9.5 7.6 0 2.2-1.9 3.9-5 3.9-2.4 0-4.3-.8-5.3-2.5', up: 'M12 19V5M5 12l7-7 7 7', trend: 'M3 17l6-6 4 4 8-8M15 7h6v6', list: 'M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01',
   pie: 'M21 12A9 9 0 1 1 12 3v9zM15 3.5A9 9 0 0 1 20.5 9H15z', back: 'M15 18l-6-6 6-6', next: 'M9 18l6-6-6-6', x: 'M6 6l12 12M18 6L6 18',
   sliders: 'M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M16 4v4M10 10v4M18 16v4', search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-3.5-3.5',
   info: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v5M12 8h.01', warn: 'M12 3l9 16H3zM12 10v4M12 17h.01', check: 'M5 12l5 5 9-10',
@@ -565,7 +565,7 @@ function render() {
   reindex();
   const app = $('#app');
   if (!S.cfg || S.error === 'sesion') { app.innerHTML = usaSupabase() ? vLogin() : vSetup(); renderLayer(); return; }
-  const V = { inicio: vInicio, movs: vMovs, proy: vProy, analisis: vAnalisis, cuotas: vCuotas, cats: vCats, planes: vPlanes, plan: vPlan, mas: vMas, tarjetas: vTarjetas, cuenta: vCuenta }[S.view] || vInicio;
+  const V = { inicio: vInicio, movs: vMovs, proy: vProy, analisis: vAnalisis, cuotas: vCuotas, cats: vCats, planes: vPlanes, plan: vPlan, dolar: vDolar, mas: vMas, tarjetas: vTarjetas, cuenta: vCuenta }[S.view] || vInicio;
   const y = window.scrollY;
   // En un plan: si estabas escribiendo en un campo, después de redibujar seguís en el mismo campo.
   const ae = document.activeElement; let foco = null, pos = 0;
@@ -592,10 +592,10 @@ function go(view, sub) { S.view = view; if (sub) S.sub = sub; S.keepScroll = fal
 function toast(text, undo) { clearTimeout(S.toastT); S.toast = { text, undo }; renderLayer(); S.toastT = setTimeout(() => { S.toast = null; renderLayer(); }, 5000); }
 
 const VISTAS_AJ = ['mas', 'cats', 'tarjetas', 'cuenta'];
-const VISTAS_MAS = VISTAS_AJ.concat(['analisis', 'cuotas', 'planes', 'plan']);
+const VISTAS_MAS = VISTAS_AJ.concat(['analisis', 'cuotas', 'planes', 'plan', 'dolar']);
 function tabbar() {
   const t = (v, label, icon) => `<button class="t ${S.view === v ? 'on' : ''}" data-act="go" data-v="${v}">${svg(icon, 22)}${label}</button>`;
-  return `<nav class="tabs noprint"><div class="in"><span class="brand"><i>${svg('wallet', 16, 'currentColor', 2.2)}</i>Finanzas</span>${saludo()}${t('inicio', 'Inicio', 'home')}${t('movs', 'Movimientos', 'list')}<button class="t dkonly ${S.view === 'cuotas' ? 'on' : ''}" data-act="go" data-v="cuotas">${svg('card', 22)}Cuotas</button><button class="plus" data-act="nuevo" aria-label="Cargar movimiento">${svg('plus', 26, 'currentColor', 2.4)}</button>${t('proy', 'Proyección', 'trend')}<button class="t dkonly ${S.view === 'planes' || S.view === 'plan' ? 'on' : ''}" data-act="go" data-v="planes">${svg('cal', 22)}Planes</button><button class="t dkonly ${S.view === 'analisis' ? 'on' : ''}" data-act="go" data-v="analisis">${svg('pie', 22)}Análisis</button><button class="t mobonly ${VISTAS_MAS.includes(S.view) ? 'on' : ''}" style="position:relative" data-act="go" data-v="mas" aria-label="Más · ${esc(estadoTexto())}">${svg('more', 22)}${dotBadge()}Más</button><button class="t dk ${VISTAS_AJ.includes(S.view) ? 'on' : ''}" data-act="go" data-v="mas" aria-label="Ajustes · ${esc(estadoTexto())}">${svg('sliders', 22)}<span class="col" style="gap:2px;align-items:flex-start">Ajustes${navBadge()}</span></button></div></nav>`;
+  return `<nav class="tabs noprint"><div class="in"><span class="brand"><i>${svg('wallet', 16, 'currentColor', 2.2)}</i>Finanzas</span>${saludo()}${t('inicio', 'Inicio', 'home')}${t('movs', 'Movimientos', 'list')}<button class="t dkonly ${S.view === 'cuotas' ? 'on' : ''}" data-act="go" data-v="cuotas">${svg('card', 22)}Cuotas</button><button class="plus" data-act="nuevo" aria-label="Cargar movimiento">${svg('plus', 26, 'currentColor', 2.4)}</button>${t('proy', 'Proyección', 'trend')}<button class="t dkonly ${S.view === 'planes' || S.view === 'plan' ? 'on' : ''}" data-act="go" data-v="planes">${svg('cal', 22)}Planes</button><button class="t dkonly ${S.view === 'dolar' ? 'on' : ''}" data-act="go" data-v="dolar">${svg('usd', 22)}Dólar hoy</button><button class="t dkonly ${S.view === 'analisis' ? 'on' : ''}" data-act="go" data-v="analisis">${svg('pie', 22)}Análisis</button><button class="t mobonly ${VISTAS_MAS.includes(S.view) ? 'on' : ''}" style="position:relative" data-act="go" data-v="mas" aria-label="Más · ${esc(estadoTexto())}">${svg('more', 22)}${dotBadge()}Más</button><button class="t dk ${VISTAS_AJ.includes(S.view) ? 'on' : ''}" data-act="go" data-v="mas" aria-label="Ajustes · ${esc(estadoTexto())}">${svg('sliders', 22)}<span class="col" style="gap:2px;align-items:flex-start">Ajustes${navBadge()}</span></button></div></nav>`;
 }
 // Escritorio: reparte las tarjetas de Inicio y Análisis en columnas sin huecos.
 // Cada tarjeta va a la columna más corta; las que traen data-col van a esa columna fija.
@@ -854,9 +854,59 @@ function ahorroHero(mes) {
   const pX = sum(ars, (c) => real(mes, c.id)), pP = sum(ars, (c) => plan(mes, c.id));
   const uX = sum(usd, (c) => movsMes(mes).filter((m) => m.categoria === c.id).reduce((a, m) => a + (m.tipo === 'retiro' ? -1 : 1) * (+m.monto_usd || 0), 0)), uPesos = sum(usd, (c) => real(mes, c.id));
   if (!pX && !pP && !usd.length && !f2()) return '';
+  const usdTot = sum(usd, (c) => juntado(c)), cot = usdTot > 0 ? dolarHoy() : null, q = cot && cot[dolarCasa()];
   const celda = (lbl, val, sub, pct, act) => `<button class="col" style="gap:6px;min-width:0;text-align:left" data-act="${act}" data-v="ahorro"><span style="font-size:12px;color:var(--mut)">${lbl}</span><span class="num" style="font-size:16px;font-weight:600;color:var(--aho)">${val}</span>${pct === null ? '' : bar(pct, 'var(--aho)')}<span style="font-size:12px;color:var(--mut)">${sub}</span></button>`;
   return `<div class="col" style="gap:8px;border-top:1px solid var(--line);padding-top:12px"><span class="lbl" style="color:var(--aho)">Ahorrado ›</span>
-    <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px">${celda('En pesos', fmt(pX), pP ? 'de ' + fmt(pP) : 'sin plan este mes', pP ? pX / pP * 100 : 0, 'detalle')}${usd.length ? celda('En dólares', fmtU(uX), uPesos ? 'pagaste ' + fmt(uPesos) : 'nada este mes', null, 'detalle') : f2() ? celda('En dólares', fmtU(0), '+ Crear cuenta en dólares', null, 'crearUsd') : ''}</div></div>`;
+    <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px">${celda('En pesos', fmt(pX), pP ? 'de ' + fmt(pP) : 'sin plan este mes', pP ? pX / pP * 100 : 0, 'detalle')}${usd.length ? celda('En dólares', fmtU(uX), uPesos ? 'pagaste ' + fmt(uPesos) : 'nada este mes', null, 'detalle') : f2() ? celda('En dólares', fmtU(0), '+ Crear cuenta en dólares', null, 'crearUsd') : ''}</div>
+    ${usdTot > 0 ? `<button style="display:flex;align-items:center;gap:8px;width:100%;font-size:12px;line-height:1.4;color:var(--mut);text-align:left;background:var(--sunk);border-radius:10px;padding:8px 10px" data-act="dolarSheet">${svg('wallet', 14, 'var(--aho)', 2)}<span style="flex:1;min-width:0">Tus dólares: <b class="num" style="color:var(--tx2)">${fmtU(usdTot)}</b>${q ? ` ≈ <b class="num" style="color:var(--tx2)">${fmt(Math.round(usdTot * q.compra))}</b> · dólar ${CASAS[dolarCasa()]} a ${fmt(q.compra)}` : ' · buscando la cotización…'}</span><span style="flex:none">›</span></button>` : ''}</div>`;
+}
+// Cotización del dólar del día, de la API pública y gratis de dolarapi.com. Se guarda 1 hora en el celular; sin señal usa la última.
+const CASAS = { blue: 'blue', bolsa: 'MEP', oficial: 'oficial' };
+let dolarPidiendo = false;
+function dolarHoy() {
+  const g = ls.get('dolar', null), err = +ls.get('dolarErr', 0) || 0;
+  if ((!g || Date.now() - g.t > 36e5) && !dolarPidiendo && Date.now() - err > 6e5) {
+    dolarPidiendo = true;
+    const ctrl = new AbortController(), to = setTimeout(() => ctrl.abort(), 8000);
+    fetch('https://dolarapi.com/v1/dolares', { signal: ctrl.signal }).then((r) => (r.ok ? r.json() : Promise.reject(r.status))).then((arr) => {
+      const v = {}; (arr || []).forEach((x) => { if (CASAS[x.casa] && +x.compra > 0) v[x.casa] = { compra: +x.compra, venta: +x.venta, f: String(x.fechaActualizacion || '').slice(0, 10) }; });
+      if (!Object.keys(v).length) throw new Error('sin datos');
+      ls.set('dolar', { t: Date.now(), v });
+      if ((S.view === 'inicio' || S.view === 'dolar') && !S.f.cargar && !document.activeElement.matches('input,textarea')) { S.keepScroll = true; render(); }
+    }).catch(() => ls.set('dolarErr', Date.now())).finally(() => { clearTimeout(to); dolarPidiendo = false; });
+  }
+  return g ? g.v : null;
+}
+const dolarCasa = () => { const c = ls.get('dolarCasa', 'blue'); return CASAS[c] ? c : 'blue'; };
+function sheetDolar() {
+  S.sheet = () => {
+    const v = dolarHoy() || {}, casa = dolarCasa(), f = (v[casa] || v.blue || {}).f;
+    return `<span class="grab"></span><div class="between"><h2 class="h2" style="font-size:16px;font-weight:700">¿Con qué dólar calculo?</h2><button class="iconbtn" style="width:36px;height:36px;border-radius:12px;background:var(--raised);border:0" data-act="closeSheet" aria-label="Cerrar">${svg('x', 16, 'currentColor', 2.2)}</button></div>
+      <span style="font-size:13px;color:var(--mut);line-height:1.45">Para pasar tus dólares a pesos uso el precio de <b>compra</b>: lo que te darían hoy si los vendés.</span>
+      <div class="col" style="gap:8px">${Object.entries(CASAS).map(([k, l]) => `<button class="between" style="padding:12px 14px;border-radius:14px;background:${casa === k ? 'var(--info-bg)' : 'var(--sunk)'};border:1px solid ${casa === k ? 'var(--info-tx)' : 'var(--line)'}" data-act="dolarCasa" data-v="${k}"><span style="font-size:14px;font-weight:600">Dólar ${l}</span><span class="num" style="font-size:14px">${v[k] ? fmt(v[k].compra) : '—'}</span></button>`).join('')}</div>
+      <span style="font-size:12px;color:var(--mut)">${f ? 'Cotización del ' + +f.slice(8, 10) + '/' + +f.slice(5, 7) + ', de dolarapi.com' : 'No pude traer la cotización: revisá la conexión.'}</span>`;
+  };
+  renderLayer();
+}
+// Pantalla "Dólar hoy": compra y venta de cada dólar y una calculadora rápida.
+const fechaCot = (f) => (!f ? '' : f === hoyISO() ? 'hoy' : 'el ' + +f.slice(8, 10) + '/' + +f.slice(5, 7));
+function dconvRes() {
+  const v = dolarHoy(), q = v && v[dolarCasa()], u = nPl((S.f.dconv || {}).usd);
+  if (!q || !u) return '';
+  return `<div class="grid2" style="gap:10px"><div class="col" style="gap:2px;background:var(--sunk);border-radius:12px;padding:10px 12px"><span style="font-size:12px;color:var(--mut)">Si los comprás, pagás</span><span class="num" style="font-size:17px;font-weight:700">${fmt(Math.round(u * q.venta))}</span></div><div class="col" style="gap:2px;background:var(--sunk);border-radius:12px;padding:10px 12px"><span style="font-size:12px;color:var(--mut)">Si los vendés, te dan</span><span class="num" style="font-size:17px;font-weight:700">${fmt(Math.round(u * q.compra))}</span></div></div>`;
+}
+function vDolar() {
+  const v = dolarHoy(), casa = dolarCasa(), F = S.f.dconv || (S.f.dconv = { usd: '100' });
+  const mayus = (l) => l[0].toUpperCase() + l.slice(1);
+  return `<div class="page"><header class="row" style="gap:12px"><button class="iconbtn" data-act="go" data-v="${esAncho() ? 'inicio' : 'mas'}" aria-label="Volver">${svg('back', 20, 'currentColor', 2)}</button><h1 class="h1">Dólar hoy</h1></header>
+  ${!v ? `<div class="empty">${svg('usd', 26, 'var(--mut)')}<b style="font-size:16px">Buscando la cotización…</b><span style="font-size:14px;color:var(--mut)">Si no aparece en unos segundos, revisá la conexión.</span></div>` : `
+  <section class="card list" style="padding:2px 16px">${Object.entries(CASAS).map(([k, l]) => (v[k] ? `<div class="item" style="padding:14px 0;gap:12px"><span class="ico" style="background:var(--raised);color:var(--aho)">${svg('usd', 18)}</span><span class="col" style="flex:1;gap:2px;min-width:0"><span style="font-size:15px;font-weight:600">Dólar ${l}</span><span style="font-size:12px;color:var(--mut)">Actualizado ${fechaCot(v[k].f)}</span></span><span class="col" style="gap:3px;align-items:flex-end"><span style="font-size:12px;color:var(--mut)">Compra <b class="num" style="color:var(--tx);font-size:15px">${fmt(v[k].compra)}</b></span><span style="font-size:12px;color:var(--mut)">Venta <b class="num" style="color:var(--tx);font-size:15px">${fmt(v[k].venta)}</b></span></span></div>` : '')).join('')}</section>
+  <section class="card col" style="padding:16px;gap:12px"><span style="font-size:16px;font-weight:600">Calculadora</span>
+    <div class="seg" style="grid-template-columns:repeat(3,1fr)" role="radiogroup" aria-label="Qué dólar">${Object.entries(CASAS).map(([k, l]) => `<button role="radio" aria-checked="${casa === k}" class="${casa === k ? 'on' : ''}" data-act="dolarCasa" data-v="${k}">${mayus(l)}</button>`).join('')}</div>
+    <label class="fld"><span class="lbl">Dólares</span><input class="num" data-dconv="usd" inputmode="decimal" value="${esc(F.usd)}" placeholder="100"></label>
+    <div id="dconvRes">${dconvRes()}</div>
+    <span style="font-size:12px;color:var(--mut);line-height:1.4">El dólar que elijas acá es el que uso en Inicio para pasar tus ahorros en dólares a pesos.</span></section>
+  <span style="font-size:12px;color:var(--mut);text-align:center">Fuente: dolarapi.com · se actualiza cada una hora</span>`}</div>`;
 }
 // Al tocar Cobrado / Gastado / Ahorrado: cuánto lleva cada categoría en el mes. Tocando una, sus movimientos.
 function sheetDetalle(tipo) {
@@ -1422,7 +1472,8 @@ function vMas() {
     <div class="col" style="gap:8px"><span class="lbl">Herramientas</span><div class="card list" style="padding:2px 14px">
       ${filaMas('go', 'analisis', 'pie', 'Análisis', 'En qué se va la plata, comparaciones y reportes')}
       ${filaMas('go', 'cuotas', 'card', 'Cuotas', 'Cuotas y créditos, y cuándo terminan')}
-      ${filaMas('go', 'planes', 'cal', 'Planes', 'Viajes, cumpleaños y eventos')}</div></div>
+      ${filaMas('go', 'planes', 'cal', 'Planes', 'Viajes, cumpleaños y eventos')}
+      ${filaMas('go', 'dolar', 'usd', 'Dólar hoy', 'Blue, MEP y oficial, y una calculadora')}</div></div>
     <div class="col" style="gap:8px"><span class="lbl">Configuración</span><div class="card list" style="padding:2px 14px">
       ${filaMas('go', 'cats', 'sliders', 'Categorías y presupuesto', 'Tus categorías y cuánto planificás por mes')}
       ${f2() ? filaMas('go', 'tarjetas', 'card', 'Tarjetas de crédito', 'Día de cierre y vencimiento de cada tarjeta') : ''}
@@ -2210,6 +2261,8 @@ const actions = {
   catTab: (el) => { S.f.catTab = el.dataset.v; render(); },
   editCat: (el) => sheetCat(el.dataset.id || null),
   detalle: (el) => sheetDetalle(el.dataset.v),
+  dolarSheet: () => sheetDolar(),
+  dolarCasa: (el) => { ls.set('dolarCasa', el.dataset.v); S.sheet = null; render(); },
   instalarApp: () => ofrecerInstalar(true),
   instalar: () => instalarAhora(),
   instNo: () => { ls.set('instNo', Date.now()); S.sheet = null; renderLayer(); },
@@ -2310,6 +2363,7 @@ document.addEventListener('input', (e) => {
   else if (el.dataset.pmn && S.f.pm) S.f.pm.nn.nombre = el.value;
   if ((el.dataset.pl || el.dataset.pli !== undefined || el.dataset.plg !== undefined) && S.f.pl && el.type !== 'checkbox') plInput(el);
   if (el.dataset.np && S.f.np) S.f.np[el.dataset.np] = el.value;
+  if (el.dataset.dconv && S.f.dconv) { S.f.dconv.usd = el.value.replace(/[^\d,]/g, '').slice(0, 9); el.value = S.f.dconv.usd; const r = document.getElementById('dconvRes'); if (r) r.innerHTML = dconvRes(); return; }
   if (el.dataset.tj && S.f.tj) { const k = el.dataset.tj; S.f.tj[k] = k === 'nombre' ? el.value : el.value.replace(/\D/g, '').slice(0, 2); if (k !== 'nombre') el.value = S.f.tj[k]; const a = document.getElementById('tjAyuda'); if (a) a.textContent = tjAyuda(); }
   if (el.dataset.inf && S.f.inf) { S.f.inf[el.dataset.inf] = el.dataset.inf === 'pct' ? el.value.replace(/[^\d,.]/g, '').slice(0, 5) : el.value; if (el.dataset.inf === 'pct') el.value = S.f.inf.pct; const pv = document.getElementById('infPrev'); if (pv) pv.innerHTML = infPreview(); }
   if (el.dataset.pmajv !== undefined && S.f.pm) { const d = el.value.replace(/\D/g, '').slice(0, 10); S.f.pm.ajv = d; el.value = d ? fmtN(+d) : ''; }
