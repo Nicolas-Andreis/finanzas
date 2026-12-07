@@ -1346,9 +1346,10 @@ function vAnalisis() {
       <div class="grid2" style="gap:12px"><div class="col" style="gap:3px"><span class="lbl" style="color:var(--blue)">Fijos · ${Math.round(fpct)}%</span><span class="num" style="font-size:16px;font-weight:600">${fmt(fx)}</span><span style="font-size:12px;color:var(--mut)">de ${fmt(sum(fij, 'p'))} proyectado</span></div>
       <div class="col" style="gap:3px"><span class="lbl" style="color:var(--orange)">Variables · ${total ? 100 - Math.round(fpct) : 0}%</span><span class="num" style="font-size:16px;font-weight:600">${fmt(vx)}</span><span style="font-size:12px;color:var(--mut)">de ${fmt(sum(vari, 'p'))} proyectado</span></div></div></section>`;
   if (per === 'Este mes' && S.mes === mesActual() && vx > 0) {
-    const dia = new Date().getDate(), est = vx / dia * diasDelMes(S.mes), vp = sum(vari, 'p');
+    reindex(); const tarjV = (idx.tarj[S.mes] || []).filter((o) => !esFijo(catOf(o.m.categoria)) && o.m.tipo === 'gasto').reduce((a, o) => a + o.monto, 0);
+    const dia = new Date().getDate(), est = Math.max(0, vx - tarjV) / dia * diasDelMes(S.mes) + tarjV, vp = sum(vari, 'p');
     html += `<section class="card col" style="padding:18px;gap:10px"><span style="font-size:16px;font-weight:600">Si seguís a este ritmo…</span>
-      <span style="font-size:14px;color:var(--tx2);line-height:1.45">En variables cerrarías el mes en <b class="num" style="color:${est > vp ? 'var(--orange)' : 'var(--ok)'}">${fmt(est)}</b> contra <b class="num">${fmt(vp)}</b> planificados.</span>
+      <span style="font-size:14px;color:var(--tx2);line-height:1.45">En variables cerrarías el mes en <b class="num" style="color:${est > vp ? 'var(--orange)' : 'var(--ok)'}">${fmt(est)}</b> contra <b class="num">${fmt(vp)}</b> planificados.${tarjV ? ` Ya incluye <b class="num">${fmt(tarjV)}</b> de tarjeta que vence este mes.` : ''}</span>
       ${dia < 10 ? `<div class="note">${svg('info', 16, 'var(--mut)', 2)}<span>Van ${dia} ${dia === 1 ? 'día' : 'días'}: la estimación es poco confiable hasta el día 10.</span></div>` : ''}</section>`;
   }
   const desv = T.filter((o) => o.p > 0 && o.x > 0).map((o) => ({ ...o, r: o.x / o.p })).sort((x, y) => y.r - x.r).slice(0, 4);
@@ -1685,9 +1686,20 @@ function plResHtml() {
       <button class="link" style="align-self:flex-start" data-act="plGAgregar">${svg('plus', 14, 'currentColor', 2.4)} Agregar persona</button>
       <div id="plCuentas">${plCuentasHtml(cu, T)}</div></section>`;
 }
+// Cómo queda la cuenta: si todavía falta pagar, cuánto pone cada uno; si ya está todo pago, quién le pasa a quién.
+function plReparto(T, cu) {
+  const cuota = T.total / T.gente.length, puesto = T.gente.reduce((a, g) => a + nPl(g.pago), 0), falta = Math.round(T.total - puesto), L = [];
+  if (falta > 1) {
+    L.push({ t: `Pusieron ${fmt(puesto)} · falta pagar ${fmt(falta)}`, c: 'falta' });
+    T.gente.forEach((g) => { const n = String(g.n).trim(), d = Math.round(cuota - nPl(g.pago)); if (d > 1) L.push({ t: `${n} tiene que poner ${fmt(d)}` }); else if (d < -1) L.push({ t: `${n} puso ${fmt(-d)} de más: se lo devuelven`, c: 'mut' }); });
+  } else if (cu.length) cu.forEach((x) => L.push({ t: `${x.de} le pasa ${fmt(x.m)} a ${x.a}` }));
+  else L.push({ t: '✓ Están todos a mano', c: 'ok' });
+  return { cuota, L };
+}
 function plCuentasHtml(cu, T) {
   if (T.gente.length < 2) return '';
-  return `<div class="col" style="gap:6px;background:var(--sunk);border-radius:12px;padding:12px"><span style="font-size:13px;color:var(--tx2)">Le toca a cada uno: <b class="num">${fmt(Math.round(T.total / T.gente.length))}</b></span>${cu.length ? cu.map((x) => `<span style="font-size:14px">${esc(x.de)} le pasa <b class="num">${fmt(x.m)}</b> a ${esc(x.a)}</span>`).join('') : '<span style="font-size:13px;color:var(--ok)">✓ Están todos a mano.</span>'}</div>`;
+  const R = plReparto(T, cu), col = { falta: 'color:var(--over);font-weight:600', mut: 'color:var(--mut)', ok: 'color:var(--ok)' };
+  return `<div class="col" style="gap:6px;background:var(--sunk);border-radius:12px;padding:12px"><span style="font-size:13px;color:var(--tx2)">Le toca a cada uno: <b class="num">${fmt(Math.round(R.cuota))}</b></span>${R.L.map((x) => `<span style="font-size:14px;${col[x.c] || ''}">${esc(x.t)}</span>`).join('')}</div>`;
 }
 function vPlan() {
   const P = S.f.pl; if (!P) { S.view = 'planes'; return vPlanes(); }
@@ -1744,7 +1756,7 @@ function dibujarPlan(P) {
   });
   if (T.imp) items.push({ n: 'Imprevistos (10%)', det: '', m: T.imp });
   const W = 1080, M = 72, filasH = items.reduce((a, i) => a + (i.det ? 92 : 70), 0);
-  const cuentasH = T.gente.length > 1 ? 150 + Math.max(1, cu.length) * 56 : 0;
+  const rep = T.gente.length > 1 ? plReparto(T, cu) : null, cuentasH = rep ? 150 + rep.L.length * 56 : 0;
   const H = 520 + (T.N > 1 ? 50 : 0) + 90 + (items.length ? filasH : 70) + cuentasH + 150;
   const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
   const g = cv.getContext('2d'), F = (w, z) => `${w} ${z}px "Segoe UI", Inter, -apple-system, Roboto, Arial, sans-serif`;
@@ -1778,8 +1790,7 @@ function dibujarPlan(P) {
   if (T.gente.length > 1) {
     y += 80; txt('CÓMO DIVIDIMOS', M, y, F(700, 24), MUT); y += 22; linea(y, '#DDDDDD', 2);
     y += 52; txt('Le toca a cada uno: ' + fmt(Math.round(T.total / T.gente.length)), M, y, F(600, 32), TX);
-    if (cu.length) cu.forEach((x) => { y += 56; txt(corta(`${x.de} le pasa ${fmt(x.m)} a ${x.a}`, F(400, 30), W - 2 * M), M, y, F(400, 30), TX); });
-    else { y += 56; txt('✓ Están todos a mano', M, y, F(500, 30), VERDE); }
+    rep.L.forEach((x) => { y += 56; txt(corta(x.t, F(x.c === 'falta' ? 600 : 400, 30), W - 2 * M), M, y, F(x.c === 'falta' ? 600 : 400, 30), x.c === 'falta' ? '#8B1E1E' : x.c === 'ok' ? VERDE : x.c === 'mut' ? MUT : TX); });
   }
   txt('Hecho con Finanzas', W / 2, H - 56, F(400, 24), '#9A9A9A', 'center');
   return cv;
