@@ -1,7 +1,30 @@
 // Guarda la app en el celu para que abra al instante y funcione sin señal.
-// Los datos NO pasan por acá: van directo a Supabase (o a tu Apps Script).
-const CACHE = 'finanzas-v16';
-const SHELL = ['./', './index.html', './config.js', './vendor/supabase.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
+// Los datos NO pasan por acá: van directo a Supabase.
+// Al publicar una versión nueva: subir CACHE y el ?v= (acá y en index.html), así nadie queda con archivos mezclados.
+const CACHE = 'finanzas-v17';
+const V = '?v=17'; // misma versión que en index.html
+const SHELL = ['./', './index.html', './config.js', './vendor/supabase.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png',
+  './css/app.css' + V,
+  './js/util.js' + V,
+  './js/estado.js' + V,
+  './js/datos.js' + V,
+  './js/calculos.js' + V,
+  './js/ui.js' + V,
+  './js/pantallas/login.js' + V,
+  './js/pantallas/inicio.js' + V,
+  './js/pantallas/cargar.js' + V,
+  './js/pantallas/movimientos.js' + V,
+  './js/pantallas/proyeccion.js' + V,
+  './js/pantallas/analisis.js' + V,
+  './js/pantallas/cuotas.js' + V,
+  './js/pantallas/ajustes.js' + V,
+  './js/pantallas/categoria.js' + V,
+  './js/pantallas/tarjetas.js' + V,
+  './js/pantallas/plan-mes.js' + V,
+  './js/pantallas/instalar.js' + V,
+  './js/documentos.js' + V,
+  './js/eventos.js' + V,
+  './js/main.js' + V];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener('fetch', (e) => {
