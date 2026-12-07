@@ -15,7 +15,7 @@ function vMovs() {
   const hoy = hoyISO(), ayer = (() => { const d = new Date(); d.setDate(d.getDate() - 1); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); })();
   const signo = (m) => (m.tipo === 'ingreso' || m.tipo === 'retiro' ? 1 : -1);
   let html = `<div class="page">${topbar(mesNav())}
-    <label class="row" style="background:var(--card);border:1px solid var(--line);border-radius:14px;padding:0 14px;height:46px;color:var(--mut2)">${svg('search', 18, 'currentColor', 2)}<input data-in="q" value="${esc(S.f.q || '')}" placeholder="Buscar: kiosco, nafta, Aldi…" aria-label="Buscar" style="background:none;border:0;outline:0;flex:1"></label>
+    <label class="row" style="background:var(--card);border:1px solid var(--line);border-radius:14px;padding:0 14px;height:46px;color:var(--mut2)">${svg('search', 18, 'currentColor', 2)}<input data-in="q" value="${esc(S.f.q || '')}" placeholder="Buscar: súper, nafta, farmacia…" aria-label="Buscar" style="background:none;border:0;outline:0;flex:1"></label>
     <div class="row" style="gap:8px;flex-wrap:wrap">${['Todos', 'Gastos', 'Ingresos', 'Ahorros'].map((l) => `<button class="chip ${filtro === l ? 'on' : ''}" data-act="filtro" data-v="${l}">${l}</button>`).join('')}</div>
     <div class="grid2"><div class="card col" style="padding:12px 14px;gap:4px;border-radius:14px"><span class="lbl">Entró</span><span class="num" style="font-size:16px;font-weight:600;color:var(--ing)">+ ${fmt(ent)}</span></div><div class="card col" style="padding:12px 14px;gap:4px;border-radius:14px"><span class="lbl">Salió</span><span class="num" style="font-size:16px;font-weight:600;color:var(--gas)">− ${fmt(sal)}</span></div></div>`;
   const keys = Object.keys(dias);

@@ -1,8 +1,8 @@
 // Guarda la app en el celu para que abra al instante y funcione sin señal.
 // Los datos NO pasan por acá: van directo a Supabase.
 // Al publicar una versión nueva: subir CACHE y el ?v= (acá y en index.html), así nadie queda con archivos mezclados.
-const CACHE = 'finanzas-v17';
-const V = '?v=17'; // misma versión que en index.html
+const CACHE = 'finanzas-v18';
+const V = '?v=18'; // misma versión que en index.html
 const SHELL = ['./', './index.html', './config.js', './vendor/supabase.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png',
   './css/app.css' + V,
   './js/util.js' + V,
