@@ -81,6 +81,7 @@ nav.tabs .plus{width:52px;height:52px;border-radius:19px;background:var(--acc);c
 .topbar{display:flex;justify-content:space-between;align-items:center;gap:10px;min-height:44px}
 .navbtn{width:34px;height:44px;display:flex;align-items:center;justify-content:center;color:var(--mut);border-radius:10px}
 .link{display:inline-flex;align-items:center;gap:2px;font-size:14px;font-weight:600;color:var(--tx2)}
+.sheet .savebar{background:var(--sheet)}
 .savebar{position:sticky;bottom:0;background:var(--bg);padding:8px 0 calc(14px + var(--safe-b));z-index:2}
 .enter{animation:fadein .16s ease-out}
 @keyframes fadein{from{opacity:0;transform:translateY(6px)}}
@@ -267,7 +268,7 @@ const S = {
   dismiss: ls.get('dismiss', {}),
   view: 'inicio', sub: 'resumen', mes: mesActual(),
   syncing: false, lastSync: ls.get('lastSync', null), error: null,
-  toast: null, sheet: null, f: {}, tema: ls.get('tema', 'auto'), nombre: ls.get('nombre', ''), horizonte: ls.get('horizonte', 12)
+  toast: null, sheet: null, f: {}, tema: ls.get('tema', 'auto'), f2: ls.get('f2', false), nombre: ls.get('nombre', ''), horizonte: ls.get('horizonte', 12)
 };
 const save = () => { ls.set('data', S.data); ls.set('queue', S.queue); };
 
@@ -291,6 +292,8 @@ function applyOp(d, op) {
   else if (op.a === 'borrarMov') { d.movimientos = M.filter((m) => m.id !== op.id); }
   else if (op.a === 'guardarCat') { const i = d.categorias.findIndex((c) => c.id === op.cat.id); if (i >= 0) d.categorias[i] = { ...op.cat }; else d.categorias.push({ ...op.cat }); }
   else if (op.a === 'archivarCat') { const c = d.categorias.find((c) => c.id === op.id); if (c) c.archivada = op.archivada !== false; }
+  else if (op.a === 'guardarTarjeta') { d.tarjetas = d.tarjetas || []; const i = d.tarjetas.findIndex((t) => t.id === op.t.id); if (i >= 0) d.tarjetas[i] = { ...op.t }; else d.tarjetas.push({ ...op.t }); }
+  else if (op.a === 'borrarCat') { d.categorias = d.categorias.filter((c) => c.id !== op.id); d.presupuesto = d.presupuesto.filter((p) => p.categoria !== op.id); }
   else if (op.a === 'fijarPresupuesto') {
     const meses = []; let m = op.desde; while (m <= op.hasta && meses.length < 240) { meses.push(m); m = mesSum(m, 1); }
     d.presupuesto = d.presupuesto.filter((p) => !(p.categoria === op.categoria && meses.includes(p.mes)));
@@ -326,27 +329,38 @@ async function traerTodo(tabla, cols, orden) {
     if (data.length < 1000) return out;
   }
 }
+// Fase 2 (metas, dólares, tarjetas) necesita columnas nuevas en Supabase. Si todavía no están, la app sigue igual que antes.
+const faltaColumna = (e) => /^(42703|42P01|PGRST20[045])$/.test(String(e && e.code || '')) || /does not exist|schema cache|Could not find/i.test(e && e.message || '');
+const f2 = () => !!(S.cfg && (S.cfg.url === 'demo' || (S.cfg.mode === 'supabase' && S.f2)));
 async function sbCargar() {
-  const [cs, ps, ms] = await Promise.all([
-    traerTodo('categorias', 'id,nombre,tipo,grupo,color,icono,orden,archivada,cuota_n,cuota_total,cuota_mes', ['orden', 'id']),
+  const leer = (ext) => Promise.all([
+    traerTodo('categorias', 'id,nombre,tipo,grupo,color,icono,orden,archivada,cuota_n,cuota_total,cuota_mes' + (ext ? ',objetivo,moneda' : ''), ['orden', 'id']),
     traerTodo('presupuesto', 'mes,categoria,monto,nota', ['mes', 'categoria']),
-    traerTodo('movimientos', 'id,fecha,tipo,categoria,monto,nota', ['fecha', 'id'])
+    traerTodo('movimientos', 'id,fecha,tipo,categoria,monto,nota' + (ext ? ',monto_usd,tarjeta,cuotas' : ''), ['fecha', 'id']),
+    ext ? traerTodo('tarjetas', 'id,nombre,cierre,vence,color,archivada', ['id']) : Promise.resolve([])
   ]);
+  let ext = true, res;
+  try { res = await leer(true); } catch (e) { if (!faltaColumna(e)) throw e; ext = false; res = await leer(false); }
+  S.f2 = ext; ls.set('f2', ext);
+  const [cs, ps, ms, ts] = res;
   return {
-    categorias: cs.map((c) => ({ ...c, cuota_n: c.cuota_n || '', cuota_total: c.cuota_total || '', cuota_mes: c.cuota_mes || '' })),
+    categorias: cs.map((c) => ({ ...c, cuota_n: c.cuota_n || '', cuota_total: c.cuota_total || '', cuota_mes: c.cuota_mes || '', objetivo: c.objetivo ? +c.objetivo : null, moneda: c.moneda || 'ARS' })),
     presupuesto: ps.map((p) => ({ ...p, monto: +p.monto })),
-    movimientos: ms.map((m) => ({ ...m, monto: +m.monto, fecha: String(m.fecha).slice(0, 10) }))
+    movimientos: ms.map((m) => ({ ...m, monto: +m.monto, fecha: String(m.fecha).slice(0, 10), monto_usd: m.monto_usd ? +m.monto_usd : null, tarjeta: m.tarjeta || null, cuotas: m.cuotas || null })),
+    tarjetas: ts.map((t) => ({ ...t, cierre: +t.cierre, vence: +t.vence }))
   };
 }
 async function sbOperar(op) {
   const uid = S.cfg.uid, t = sb();
-  const mov = (m) => ({ id: m.id, user_id: uid, fecha: m.fecha, tipo: m.tipo, categoria: m.categoria, monto: m.monto, nota: m.nota || '' });
+  const mov = (m) => ({ id: m.id, user_id: uid, fecha: m.fecha, tipo: m.tipo, categoria: m.categoria, monto: m.monto, nota: m.nota || '', ...(S.f2 ? { monto_usd: +m.monto_usd || null, tarjeta: m.tarjeta || null, cuotas: +m.cuotas || null } : {}) });
   let r;
   if (op.a === 'agregarMov') r = await t.from('movimientos').upsert([mov(op.mov)], { onConflict: 'id', ignoreDuplicates: true });
   else if (op.a === 'editarMov') r = await t.from('movimientos').upsert([mov(op.mov)], { onConflict: 'id' });
   else if (op.a === 'borrarMov') r = await t.from('movimientos').delete().eq('id', op.id);
-  else if (op.a === 'guardarCat') { const c = op.cat; r = await t.from('categorias').upsert([{ user_id: uid, id: c.id, nombre: c.nombre, tipo: c.tipo, grupo: c.grupo, color: c.color, icono: c.icono, orden: +c.orden || 999, archivada: !!c.archivada, cuota_n: +c.cuota_n || null, cuota_total: +c.cuota_total || null, cuota_mes: c.cuota_mes || null }], { onConflict: 'user_id,id' }); }
+  else if (op.a === 'guardarCat') { const c = op.cat; r = await t.from('categorias').upsert([{ user_id: uid, id: c.id, nombre: c.nombre, tipo: c.tipo, grupo: c.grupo, color: c.color, icono: c.icono, orden: +c.orden || 999, archivada: !!c.archivada, cuota_n: +c.cuota_n || null, cuota_total: +c.cuota_total || null, cuota_mes: c.cuota_mes || null, ...(S.f2 ? { objetivo: +c.objetivo || null, moneda: c.moneda === 'USD' ? 'USD' : 'ARS' } : {}) }], { onConflict: 'user_id,id' }); }
+  else if (op.a === 'guardarTarjeta') { const x = op.t; r = await t.from('tarjetas').upsert([{ user_id: uid, id: x.id, nombre: x.nombre, cierre: +x.cierre, vence: +x.vence, color: x.color, archivada: !!x.archivada }], { onConflict: 'user_id,id' }); }
   else if (op.a === 'archivarCat') r = await t.from('categorias').update({ archivada: op.archivada !== false }).eq('id', op.id);
+  else if (op.a === 'borrarCat') r = await t.from('categorias').delete().eq('id', op.id);
   else if (op.a === 'fijarPresupuesto') r = await t.rpc('fijar_presupuesto', { p_categoria: op.categoria, p_monto: +op.monto || 0, p_desde: op.desde, p_hasta: op.hasta, p_nota: op.nota || '' });
   if (r && r.error) throw r.error;
 }
@@ -417,15 +431,53 @@ function reindex() {
   if (!idx.dirty) return;
   const d = S.data;
   idx.cat = Object.fromEntries(d.categorias.map((c) => [c.id, c]));
-  idx.plan = {}; idx.real = {}; idx.months = new Set(); idx.movMes = {};
-  d.presupuesto.forEach((p) => { const k = p.mes + '|' + p.categoria; idx.plan[k] = (idx.plan[k] || 0) + (+p.monto || 0); idx.months.add(p.mes); });
+  idx.plan = {}; idx.real = {}; idx.months = new Set(); idx.movMes = {}; idx.tarj = {};
+  const TJ = Object.fromEntries((d.tarjetas || []).map((t) => [t.id, t]));
+  idx.pnota = {};
+  d.presupuesto.forEach((p) => { const k = p.mes + '|' + p.categoria; idx.plan[k] = (idx.plan[k] || 0) + (+p.monto || 0); idx.months.add(p.mes); if (p.nota) idx.pnota[k] = p.nota; });
   d.movimientos.forEach((m) => {
     const mes = m.fecha.slice(0, 7); const k = mes + '|' + m.categoria;
-    idx.real[k] = (idx.real[k] || 0) + (m.tipo === 'retiro' ? -m.monto : +m.monto);
     (idx.movMes[mes] = idx.movMes[mes] || []).push(m);
+    const t = m.tipo === 'gasto' && m.tarjeta ? TJ[m.tarjeta] : null;
+    if (t) { // con tarjeta: cuenta en el mes en que vence el resumen, repartido en cuotas
+      const n = Math.max(1, +m.cuotas || 1), v0 = venceResumen(t, m.fecha);
+      for (let i = 0; i < n; i++) { const mm = mesSum(v0, i), monto = montoCuota(m.monto, n, i), kk = mm + '|' + m.categoria; idx.real[kk] = (idx.real[kk] || 0) + monto; (idx.tarj[mm] = idx.tarj[mm] || []).push({ m, t, i: i + 1, n, monto }); }
+      return;
+    }
+    idx.real[k] = (idx.real[k] || 0) + (m.tipo === 'retiro' ? -m.monto : +m.monto);
   });
   idx.dirty = false;
 }
+// Lo que comprás hasta el día de cierre entra en ese resumen; después, en el siguiente. Si vence antes del día de cierre, vence el mes siguiente.
+function venceResumen(t, fecha) {
+  const dia = +fecha.slice(8, 10), mes = fecha.slice(0, 7);
+  const cierra = dia > +t.cierre ? mesSum(mes, 1) : mes;
+  return +t.vence > +t.cierre ? cierra : mesSum(cierra, 1);
+}
+const montoCuota = (total, n, i) => { const c = Math.round(total / n); return i < n - 1 ? c : total - c * (n - 1); };
+const tarjetas = (conArch) => (S.data.tarjetas || []).filter((t) => conArch || !t.archivada);
+// Lo juntado en una categoría de ahorro, desde siempre (en dólares si la cuenta es en dólares).
+function juntado(c) {
+  const usd = c.moneda === 'USD';
+  return S.data.movimientos.filter((m) => m.categoria === c.id).reduce((a, m) => a + (m.tipo === 'retiro' ? -1 : 1) * (usd ? +m.monto_usd || 0 : m.monto), 0);
+}
+const fmtU = (n) => (n < 0 ? '−' : '') + 'US$ ' + Math.abs(n).toLocaleString('es-AR', { maximumFractionDigits: 2 });
+const fmtMon = (c, n) => (c.moneda === 'USD' ? fmtU(n) : fmt(n));
+// Los montos que cambió el ajuste por inflación llevan esta nota; al editarlos a mano se guarda sin nota y deja de decirlo.
+const NOTA_INF = 'Ajustado por inflación';
+// La nota guarda también el monto de antes ("Ajustado por inflación|2000000"), para poder volver atrás cuando quieras.
+const esInf = (mes, id) => { reindex(); return String(idx.pnota[mes + '|' + id] || '').startsWith(NOTA_INF); };
+const origInf = (mes, id) => { const n = String(notaPlan(mes, id)).split('|')[1]; return n !== undefined && n !== '' && isFinite(+n) ? +n : null; };
+function ajustesInf() { reindex(); return Object.keys(idx.pnota).filter((k) => idx.pnota[k].startsWith(NOTA_INF)).map((k) => { const [m, id] = k.split('|'); return { m, id, v: plan(m, id), orig: origInf(m, id), nota: idx.pnota[k] }; }).filter((o) => o.orig !== null); }
+function quitarInflacion() {
+  const L = ajustesInf(); if (!L.length) { toast('No hay montos ajustados por inflación'); return; }
+  const ops = L.map((o) => ({ a: 'fijarPresupuesto', categoria: o.id, monto: o.orig, desde: o.m, hasta: o.m }));
+  const volver = L.map((o) => ({ a: 'fijarPresupuesto', categoria: o.id, monto: o.v, desde: o.m, hasta: o.m, nota: o.nota }));
+  S.sheet = null; S.f.inf = null; enqueue(...ops);
+  toast(`Listo: ${L.length} montos volvieron a como estaban`, () => enqueue(...volver));
+}
+const notaPlan = (mes, id) => { reindex(); return idx.pnota[mes + '|' + id] || ''; };
+const tagInf = '<span class="tag" style="background:var(--info-bg);color:var(--info-tx)">Ajustado por inflación</span>';
 const cats = (tipo, conArch) => { reindex(); return S.data.categorias.filter((c) => (!tipo || c.tipo === tipo) && (conArch || !c.archivada)).sort((a, b) => (a.orden || 0) - (b.orden || 0)); };
 const plan = (mes, id) => { reindex(); return idx.plan[mes + '|' + id] || 0; };
 const real = (mes, id) => { reindex(); return idx.real[mes + '|' + id] || 0; };
@@ -453,7 +505,8 @@ function resumen(mes) {
   });
   const hayAho = movsMes(mes).some((m) => m.tipo === 'ahorro' || m.tipo === 'retiro');
   r.ahoEff = hayAho ? r.ahoReal : r.ahoPlan;
-  r.libre = r.ingEff - r.fijEff - r.ahoEff - r.varReal;
+  r.libre = r.ingEff - r.fijEff - r.ahoEff - r.varReal; // contando lo que falta cobrar
+  r.libreCobrado = r.ingReal - r.fijEff - r.ahoEff - r.varReal; // solo con lo ya cobrado
   r.noCobrado = Math.max(0, r.ingEff - r.ingReal);
   r.resultadoPlan = r.ingPlan - r.gasPlan - r.ahoPlan;
   r.cierreReal = r.ingReal - r.gasReal - r.ahoReal;
@@ -469,7 +522,8 @@ function estadoCat(c, mes) {
     if (x >= p * 0.95) return { st: 'paid', p, x, pct: 100, note: '✓ Pagado' };
     return { st: 'ok', p, x, pct, note: 'Pagaste una parte · faltan ' + fmt(p - x) };
   }
-  if (x > p) return { st: 'over', p, x, pct: 100, note: '⚠ Te pasaste ' + fmt(x - p) };
+  if (x > p * 1.02) return { st: 'over', p, x, pct: 100, note: '⚠ Te pasaste ' + fmt(x - p) };
+  if (x >= p * 0.98) return { st: 'paid', p, x, pct: 100, note: '✓ Completo' }; // llegó al tope: va con los pagados
   if (pct >= 80) return { st: 'warn', p, x, pct, note: 'Cerca del límite · quedan ' + fmt(p - x) };
   return { st: 'ok', p, x, pct, note: 'Te quedan ' + fmt(p - x) };
 }
@@ -633,7 +687,7 @@ const CATS_INICIALES = [
   ['salud', 'Salud', 'gasto', 'fijo', '#9AE6B4', 'health'], ['salidas', 'Salidas', 'gasto', 'variable', '#F0ABFC', 'heart'],
   ['suscripciones', 'Suscripciones', 'gasto', 'fijo', '#FF8FA3', 'repeat'], ['otros', 'Otros gastos', 'gasto', 'variable', '#E6D27A', 'star'],
   ['sueldo', 'Sueldo', 'ingreso', 'fijo', '#7DD3FC', 'wallet'], ['otros-ing', 'Otros ingresos', 'ingreso', 'variable', '#C4B5FD', 'plus'],
-  ['ahorro', 'Ahorro', 'ahorro', 'meta', '#C4B5FD', 'piggy']
+  ['ahorro', 'Ahorro', 'ahorro', 'meta', '#C4B5FD', 'piggy'], ['dolares', 'Dólares', 'ahorro', 'meta', '#7CF2B5', 'wallet']
 ];
 
 /* ---------- pantalla: primer uso ---------- */
@@ -702,8 +756,8 @@ function vInicio() {
       <div class="note">${svg('info', 16, 'var(--mut)', 2)}<span>Para ver cuánto te queda libre, cargá cuánto ganás y tus gastos fijos del mes.</span></div>
       <button class="btn pri" style="height:44px;font-size:14px" data-act="editMes" data-v="${mes}">Cargar mi plan del mes</button></section>`;
   } else {
-  const libreLabel = futuro ? 'Para gastar en el mes' : esHoy ? 'Para gastar hasta fin de mes' : 'Balance del mes';
-  const libreVal = esHoy || futuro ? r.libre : r.cierreReal;
+  const libreLabel = futuro ? 'Te quedaría según el plan' : esHoy ? 'Para gastar hasta fin de mes' : 'Balance del mes';
+  const libreVal = esHoy ? r.libreCobrado : futuro ? (() => { const q = proyMes(mes); return q.ing - q.gas - q.aho; })() : r.cierreReal; // futuro: igual que Proyección
   html += `<section class="card col" data-col="1" style="padding:20px;gap:14px;background:var(--hero)">
     ${esHoy ? `<div class="col" style="gap:4px"><button class="row lbl" style="gap:6px;text-align:left" data-act="balInfo" aria-expanded="${!!S.f.balInfo}">Balance real ${svg('info', 14, 'currentColor', 2)}</button>
     <span class="num" style="font-size:44px;font-weight:600;letter-spacing:-.045em;line-height:1.05;color:${r.cierreReal < 0 ? 'var(--over)' : 'var(--ok)'}">${fmt(r.cierreReal)}</span>
@@ -711,12 +765,12 @@ function vInicio() {
     <div class="col" style="gap:2px;border-top:1px solid var(--line);padding-top:14px"><span class="lbl">${libreLabel}</span>
     <span class="num" style="font-size:18px;font-weight:600;color:${libreVal < 0 ? 'var(--over)' : 'var(--tx)'}">${fmt(libreVal)}</span>
     ${libreVal > 0 ? `<span style="font-size:13px;color:var(--tx2)">≈ <b class="num">${fmt(libreVal / diasRest)}</b> por día · ${diasRest === 1 ? 'queda 1 día' : 'quedan ' + diasRest + ' días'}</span>` : ''}</div>` : `<div class="col" style="gap:4px"><span class="lbl">${libreLabel}</span>
-    <span class="num" style="font-size:44px;font-weight:600;letter-spacing:-.045em;line-height:1.05;color:${libreVal < 0 ? 'var(--over)' : 'var(--ok)'}">${fmt(libreVal)}</span></div>`}
-    ${esHoy && r.noCobrado > 0 ? `<button class="row" style="gap:6px;font-size:12px;color:var(--mut);text-align:left" data-act="heroInfo" aria-expanded="${!!S.f.heroInfo}">Incluye ${fmtK(r.noCobrado).replace('M', ' M').replace('k', ' mil')} por cobrar ${svg('info', 14, 'currentColor', 2)}</button>${S.f.heroInfo ? `<div class="note">Ya descuenta tus gastos fijos, las cuotas y lo que planificaste ahorrar. Cuenta <b class="num">${fmt(r.noCobrado)}</b> de ingresos del mes que todavía no cobraste.</div>` : ''}` : ''}
-    <div class="grid2" style="gap:12px">
-      <div class="col" style="gap:6px"><span class="lbl">Cobrado</span><span class="num" style="font-size:16px;font-weight:600">${fmt(r.ingReal)}</span>${bar(r.ingPlan ? r.ingReal / r.ingPlan * 100 : 0, 'var(--ing)')}<span style="font-size:12px;color:var(--mut)">de ${fmt(r.ingPlan)}</span></div>
-      <div class="col" style="gap:6px"><span class="lbl">Gastado</span><span class="num" style="font-size:16px;font-weight:600">${fmt(r.gasReal)}</span>${bar(r.gasPlan ? r.gasReal / r.gasPlan * 100 : 0, 'var(--gas)')}<span style="font-size:12px;color:var(--mut)">de ${fmt(r.gasPlan)}</span></div>
-    </div></section>`;
+    <span class="num" style="font-size:44px;font-weight:600;letter-spacing:-.045em;line-height:1.05;color:${futuro ? 'var(--tx2)' : libreVal < 0 ? 'var(--over)' : 'var(--ok)'}">${fmt(libreVal)}</span>${futuro ? '<span style="font-size:12px;color:var(--mut)">Es lo que te sobraría si cobrás y gastás lo planificado. Todavía no es plata disponible.</span>' : ''}</div>`}
+    ${esHoy && r.noCobrado > 0 ? `<button class="row" style="gap:6px;font-size:12px;color:var(--mut);text-align:left" data-act="heroInfo" aria-expanded="${!!S.f.heroInfo}">Cuando cobres los ${fmtK(r.noCobrado).replace('M', ' M').replace('k', ' mil')}: <b class="num" style="color:var(--tx2)">${fmt(r.libre)}</b> ${svg('info', 14, 'currentColor', 2)}</button>${S.f.heroInfo ? `<div class="note">"Para gastar" cuenta solo lo que ya cobraste, y ya descuenta tus gastos fijos, las cuotas y lo que planificaste ahorrar. Te faltan cobrar <b class="num">${fmt(r.noCobrado)}</b> este mes.</div>` : ''}` : esHoy ? `<span style="font-size:12px;color:var(--mut)">Ya descuenta tus fijos, cuotas y el ahorro del mes.</span>` : ''}
+    <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px">
+      <button class="col" style="gap:6px;text-align:left" data-act="detalle" data-v="ingreso" aria-label="Ver lo cobrado por categoría"><span class="lbl">Cobrado ›</span><span class="num" style="font-size:16px;font-weight:600">${fmt(r.ingReal)}</span>${bar(r.ingPlan ? r.ingReal / r.ingPlan * 100 : 0, 'var(--ing)')}<span style="font-size:12px;color:var(--mut)">de ${fmt(r.ingPlan)}</span></button>
+      <button class="col" style="gap:6px;text-align:left" data-act="detalle" data-v="gasto" aria-label="Ver lo gastado por categoría"><span class="lbl">Gastado ›</span><span class="num" style="font-size:16px;font-weight:600">${fmt(r.gasReal)}</span>${bar(r.gasPlan ? r.gasReal / r.gasPlan * 100 : 0, 'var(--gas)')}<span style="font-size:12px;color:var(--mut)">de ${fmt(r.gasPlan)}</span></button>
+    </div>${ahorroHero(mes)}</section>`;
   }
 
   // Sobrante del mes anterior
@@ -745,10 +799,10 @@ function vInicio() {
   const rank = { over: 0, warn: 1, ok: 2, noplan: 2.5, paid: 3, none: 4 };
   const lista = cats('gasto').map((c) => ({ c, e: estadoCat(c, mes) })).filter((o) => o.e.st !== 'none').sort((a, b) => rank[a.e.st] - rank[b.e.st] || b.e.x - a.e.x || esFijo(a.c) - esFijo(b.c) || a.c.orden - b.c.orden);
   html += `<section class="col" data-col="2" style="gap:12px"><div class="between"><h2 class="h2">Presupuesto del mes</h2><div class="row" style="gap:14px"><button class="link" data-act="editMes" data-v="${mes}">${svg('edit', 14, 'currentColor', 2)} Editar</button><button class="link" data-act="go" data-v="analisis">Ver las ${lista.length} ${svg('next', 14, 'currentColor', 2)}</button></div></div>
-    <div class="card list" style="padding:2px 16px">${lista.slice(0, esAncho() ? 8 : 4).map(({ c, e }) => `<button class="item col" style="align-items:stretch;gap:8px" data-act="verCat" data-id="${c.id}">
+    <div class="card list" style="padding:2px 16px">${lista.filter((o) => !(o.e.st === 'paid' || (o.e.st === 'over' && esFijo(o.c)))).slice(0, esAncho() ? 8 : 4).map(({ c, e }) => `<button class="item col" style="align-items:stretch;gap:8px" data-act="verCat" data-id="${c.id}">
       <div class="between"><div class="row">${catIcon(c)}<div class="col" style="gap:1px"><span style="font-size:14px;font-weight:600">${esc(c.nombre)}</span><span style="font-size:12px;color:${ST_TEXT[e.st]}">${esc(e.note)}</span></div></div>
       <div class="col" style="align-items:flex-end;gap:1px"><span class="num" style="font-size:14px;font-weight:600">${fmt(e.x)}</span>${e.p ? `<span class="num" style="font-size:12px;color:var(--mut)">de ${fmt(e.p)}</span>` : ''}</div></div>
-      ${bar(e.pct, ST_COLOR[e.st])}</button>`).join('') || '<span class="item" style="color:var(--mut);font-size:14px">Sin gastos con presupuesto este mes.</span>'}</div>
+      ${bar(e.pct, ST_COLOR[e.st])}</button>`).join('') || `<span class="item" style="color:var(--mut);font-size:14px">${lista.length ? 'Todo lo de este mes ya está pagado o completo.' : 'Sin gastos con presupuesto este mes.'}</span>`}</div>
     ${(() => { const pag = lista.filter((o) => o.e.st === 'paid' || (o.e.st === 'over' && esFijo(o.c))); return pag.length ? `<div class="row pagado" style="align-items:flex-start;gap:10px;background:var(--card);border-radius:16px;padding:12px 14px">${svg('check', 18, 'var(--ok)', 2.4)}<span style="font-size:14px;color:var(--tx2);line-height:1.45"><b style="color:var(--ok)">Pagado:</b> ${esc(pag.map((o) => o.c.nombre).join(' · '))} <span class="num" style="color:var(--mut)">(${fmt(pag.reduce((t, o) => t + o.e.x, 0))})</span></span></div>` : ''; })()}</section>`;
 
   // Cuotas
@@ -759,9 +813,71 @@ function vInicio() {
       <span class="ico" style="background:var(--cuota-bg);color:var(--orange)">${svg('card', 18)}</span>
       <span class="col" style="flex:1;gap:2px"><span style="font-size:14px;font-weight:600">Cuotas y créditos · ${cu.length} activos</span><span style="font-size:12px;color:var(--mut)">${libera ? `En ${esc(mesNombre(libera.mes).toLowerCase())} terminás ${esc(libera.c.nombre)}: <span style="color:var(--ok)">+${fmt(libera.monto)}/mes</span>` : 'Ver cuándo terminás cada una'}</span></span>${svg('next', 16, 'var(--mut2)', 2)}</button>`;
   }
+  html += tarjetasInicio(mes) + metasInicio();
   html += ultimosMovs(mes);
   if (S.cfg && S.cfg.url === 'demo') html += `<button class="link" style="align-self:center;color:var(--mut)" data-act="desconectar">Estás en modo demo · Salir</button>`;
   return html + '</div>';
+}
+// En la lista de movimientos: con qué tarjeta y en cuántas cuotas, o cuántos dólares.
+function movExtra(m) {
+  if (m.monto_usd) return ' · ' + fmtU(m.monto_usd);
+  const t = m.tarjeta && tarjetas(true).find((x) => x.id === m.tarjeta);
+  if (!t) return '';
+  const v = venceResumen(t, m.fecha);
+  return ' · ' + esc(t.nombre) + (m.cuotas > 1 ? ' en ' + m.cuotas + ' cuotas' : '') + ' · desde ' + esc(mesNombre(v, true).toLowerCase());
+}
+// Fila de Ahorrado en el resumen de Inicio: en pesos y, si tenés cuenta en dólares, en dólares.
+function ahorroHero(mes) {
+  const cs = cats('ahorro', true), usd = f2() ? cs.filter((c) => c.moneda === 'USD') : [], ars = cs.filter((c) => !usd.includes(c));
+  const sum = (l, f) => l.reduce((a, c) => a + f(c), 0);
+  const pX = sum(ars, (c) => real(mes, c.id)), pP = sum(ars, (c) => plan(mes, c.id));
+  const uX = sum(usd, (c) => movsMes(mes).filter((m) => m.categoria === c.id).reduce((a, m) => a + (m.tipo === 'retiro' ? -1 : 1) * (+m.monto_usd || 0), 0)), uPesos = sum(usd, (c) => real(mes, c.id));
+  if (!pX && !pP && !usd.length && !f2()) return '';
+  const celda = (lbl, val, sub, pct, act) => `<button class="col" style="gap:6px;min-width:0;text-align:left" data-act="${act}" data-v="ahorro"><span style="font-size:12px;color:var(--mut)">${lbl}</span><span class="num" style="font-size:16px;font-weight:600;color:var(--aho)">${val}</span>${pct === null ? '' : bar(pct, 'var(--aho)')}<span style="font-size:12px;color:var(--mut)">${sub}</span></button>`;
+  return `<div class="col" style="gap:8px;border-top:1px solid var(--line);padding-top:12px"><span class="lbl" style="color:var(--aho)">Ahorrado ›</span>
+    <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px">${celda('En pesos', fmt(pX), pP ? 'de ' + fmt(pP) : 'sin plan este mes', pP ? pX / pP * 100 : 0, 'detalle')}${usd.length ? celda('En dólares', fmtU(uX), uPesos ? 'pagaste ' + fmt(uPesos) : 'nada este mes', null, 'detalle') : f2() ? celda('En dólares', fmtU(0), '+ Crear cuenta en dólares', null, 'crearUsd') : ''}</div></div>`;
+}
+// Al tocar Cobrado / Gastado / Ahorrado: cuánto lleva cada categoría en el mes. Tocando una, sus movimientos.
+function sheetDetalle(tipo) {
+  S.f.det = { tipo, mes: S.mes, ab: null };
+  S.sheet = () => {
+    const D = S.f.det, mes = D.mes, tit = { ingreso: 'Cobrado', gasto: 'Gastado', ahorro: 'Ahorrado' }[D.tipo];
+    const color = { ingreso: 'var(--ing)', gasto: 'var(--gas)', ahorro: 'var(--aho)' }[D.tipo];
+    const filas = cats(D.tipo, true).map((c) => ({ c, x: real(mes, c.id), p: plan(mes, c.id) })).filter((o) => o.x || (o.p && !o.c.archivada)).sort((a, b) => b.x - a.x || b.p - a.p);
+    const tx = filas.reduce((a, o) => a + o.x, 0), tp = filas.reduce((a, o) => a + o.p, 0);
+    const movs = (c) => { reindex(); const ms = (movsMes(mes).filter((m) => m.categoria === c.id && !(m.tipo === 'gasto' && m.tarjeta && tarjetas(true).some((t) => t.id === m.tarjeta)))).map((m) => ({ m, monto: m.tipo === 'retiro' ? -m.monto : m.monto, extra: movExtra(m) }));
+      (idx.tarj[mes] || []).filter((o) => o.m.categoria === c.id).forEach((o) => ms.push({ m: o.m, monto: o.monto, extra: ' · ' + esc(o.t.nombre) + (o.n > 1 ? ' cuota ' + o.i + '/' + o.n : '') }));
+      ms.sort((a, b) => (a.m.fecha < b.m.fecha ? 1 : -1));
+      return ms.map(({ m, monto, extra }) => { const d = new Date(m.fecha + 'T12:00'); return `<button class="between" style="width:100%;padding:8px 0 8px 44px;font-size:13px;text-align:left" data-act="editMov" data-id="${m.id}"><span class="col" style="gap:1px;min-width:0"><span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--tx2)">${esc(m.nota || c.nombre)}</span><span style="font-size:11px;color:var(--mut)">${DIAS[d.getDay()]} ${d.getDate()}/${d.getMonth() + 1}${extra}</span></span><span class="num" style="color:var(--tx2);white-space:nowrap">${fmt(monto)}</span></button>`; }).join('') || '<span style="display:block;padding:6px 0 10px 44px;font-size:12px;color:var(--mut)">Sin movimientos este mes.</span>'; };
+    return `<span class="grab"></span><div class="between"><div class="col" style="gap:2px"><h2 class="h2" style="font-size:16px;font-weight:700">${tit} en ${esc(MESES[+mes.slice(5) - 1])}</h2><span class="num" style="font-size:14px;color:var(--mut)"><b style="color:${color}">${fmt(tx)}</b>${tp ? ' de ' + fmt(tp) : ''}</span></div><button class="iconbtn" style="width:36px;height:36px;border-radius:12px;background:var(--raised);border:0" data-act="closeSheet" aria-label="Cerrar">${svg('x', 16, 'currentColor', 2.2)}</button></div>
+      <div class="list">${filas.map(({ c, x, p }) => `<div><button class="item col" style="align-items:stretch;gap:7px;width:100%" data-act="detAb" data-id="${c.id}" aria-expanded="${D.ab === c.id}">
+        <div class="between"><div class="row" style="gap:10px;min-width:0">${catIcon(c)}<span class="col" style="gap:1px;min-width:0"><span style="font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(c.nombre)}</span>${D.tipo === 'ahorro' && c.moneda === 'USD' && f2() ? `<span class="num" style="font-size:12px;color:var(--aho)">${fmtU(movsMes(mes).filter((m) => m.categoria === c.id).reduce((a, m) => a + (m.tipo === 'retiro' ? -1 : 1) * (+m.monto_usd || 0), 0))} este mes</span>` : ''}</span></div><div class="col" style="align-items:flex-end;gap:1px"><span class="num" style="font-size:14px;font-weight:600">${fmt(x)}</span>${p ? `<span class="num" style="font-size:12px;color:var(--mut)">de ${fmt(p)}</span>` : ''}</div></div>
+        ${p ? bar(x / p * 100, D.tipo === 'gasto' && x > p * 1.02 ? 'var(--over)' : color) : ''}</button>${D.ab === c.id ? `<div style="border-bottom:1px solid var(--line2)">${movs(c)}</div>` : ''}</div>`).join('') || '<span class="item" style="color:var(--mut);font-size:14px">Nada por acá este mes.</span>'}</div>
+      <span style="font-size:12px;color:var(--mut);text-align:center">Tocá una categoría para ver sus movimientos.</span>`;
+  };
+  renderLayer();
+}
+// Cuánto vence de cada tarjeta este mes y cuánto viene el próximo.
+function tarjetasInicio(mes) {
+  if (!f2()) return '';
+  reindex();
+  const suma = (m, t) => (idx.tarj[m] || []).filter((o) => o.t.id === t.id).reduce((a, o) => a + o.monto, 0);
+  const filas = tarjetas(true).map((t) => ({ t, ahora: suma(mes, t), prox: suma(mesSum(mes, 1), t) })).filter((o) => o.ahora || o.prox);
+  if (!filas.length) return '';
+  return `<section class="card col" data-col="1" style="padding:16px;gap:4px"><div class="between" style="padding-bottom:4px"><span style="font-size:16px;font-weight:600">Tarjetas</span><span class="lbl">Resumen de ${esc(MESES[+mes.slice(5) - 1])}</span></div>
+    <div class="list">${filas.map(({ t, ahora, prox }) => `<div class="item" style="padding:10px 0"><span class="ico" style="background:${tint(t.color)};color:${col(t.color)}">${svg('card', 18)}</span><span class="col" style="flex:1;gap:1px"><span style="font-size:14px;font-weight:600">${esc(t.nombre)}</span><span style="font-size:12px;color:var(--mut)">${ahora ? 'Vence el ' + t.vence : 'Este mes no vence nada'}${prox ? ' · el próximo: ' + fmt(prox) : ''}</span></span><span class="num" style="font-size:16px;font-weight:700;color:${ahora ? 'var(--gas)' : 'var(--mut)'}">${fmt(ahora)}</span></div>`).join('')}</div></section>`;
+}
+// Metas de ahorro: barra del color de la categoría con lo juntado y el porcentaje.
+function metasInicio() {
+  if (!f2()) return '';
+  const ms = cats('ahorro').filter((c) => +c.objetivo > 0);
+  if (!ms.length) return '';
+  return `<section class="card col" data-col="2" style="padding:16px;gap:14px"><span style="font-size:16px;font-weight:600">Metas de ahorro</span>${ms.map((c) => {
+    const j = juntado(c), pct = Math.max(0, j / c.objetivo * 100), ok = pct >= 100;
+    return `<div class="col" style="gap:8px"><div class="between"><div class="row" style="gap:10px">${catIcon(c)}<div class="col" style="gap:1px"><span style="font-size:14px;font-weight:600">${esc(c.nombre)}</span><span style="font-size:12px;color:var(--mut)"><span class="num" style="color:var(--tx2)">${fmtMon(c, j)}</span> de ${fmtMon(c, +c.objetivo)}</span></div></div>
+      <span class="num" style="font-size:16px;font-weight:700;color:${ok ? 'var(--ok)' : col(c.color)}">${ok ? '✓ ' : ''}${Math.floor(pct)}%</span></div>${bar(pct, col(c.color), 8)}
+      ${ok ? '<span style="font-size:12px;color:var(--ok)">¡Llegaste a la meta!</span>' : `<span style="font-size:12px;color:var(--mut)">Te faltan ${fmtMon(c, c.objetivo - j)}</span>`}</div>`;
+  }).join('')}</section>`;
 }
 // Solo en pantallas anchas: los últimos movimientos del mes al costado del presupuesto.
 function ultimosMovs(mes) {
@@ -783,7 +899,7 @@ function abrirCargar(mov) {
   clearTimeout(S.toastT); S.toast = null;
   const m = mov || {};
   const tipo = m.tipo || S.f.ultimoTipo || 'gasto';
-  S.f.cargar = { id: m.id || null, tipo, amt: m.monto ? String(Math.round(m.monto)) : '0', cat: m.categoria || null, fecha: m.fecha || hoyISO(), nota: m.nota || '', mas: false };
+  S.f.cargar = { id: m.id || null, tipo, amt: m.monto ? String(Math.round(m.monto)) : '0', cat: m.categoria || null, fecha: m.fecha || hoyISO(), nota: m.nota || '', mas: false, tarjeta: m.tarjeta || null, cuotas: +m.cuotas || 1, usd: m.monto_usd ? String(m.monto_usd).replace('.', ',') : '' };
   if (!S.f.cargar.cat) S.f.cargar.cat = defaultCat(tipo);
   renderLayer();
 }
@@ -804,13 +920,20 @@ function vCargar() {
   const mesF = F.fecha.slice(0, 7);
   let hintA = '', hintB = '', hc = 'var(--tx)';
   const c = F.cat ? catOf(F.cat) : null;
-  if (c && F.tipo === 'gasto') {
+  const tjF = F.tipo === 'gasto' && F.tarjeta && f2() ? tarjetas(true).find((t) => t.id === F.tarjeta) : null;
+  const usdCat = c && (F.tipo === 'ahorro' || F.tipo === 'retiro') && c.moneda === 'USD' && f2();
+  if (c && tjF) {
+    const v = venceResumen(tjF, F.fecha), n = F.cuotas || 1;
+    hintA = `${tjF.nombre}: va al resumen que vence el ${tjF.vence} de ${MESES[+v.slice(5) - 1]}`;
+    hintB = amt && n > 1 ? `${n} × ${fmt(montoCuota(amt, n, 0))}` : ''; hc = 'var(--tx2)';
+  } else if (c && F.tipo === 'gasto') {
     const p = plan(mesF, c.id), x = real(mesF, c.id) - (F.id ? (S.data.movimientos.find((m) => m.id === F.id) || {}).monto || 0 : 0);
     const left = p - x, after = left - amt;
     hintA = p ? (left >= 0 ? `${c.nombre}: te quedan ${fmt(left)}` : `${c.nombre}: ya te pasaste ${fmt(-left)}`) : `${c.nombre}: sin presupuesto este mes`;
     hintB = p && amt ? (after >= 0 ? 'Después: ' + fmt(after) : 'Te pasás ' + fmt(-after)) : '';
     hc = after >= 0 ? 'var(--ok)' : 'var(--over)';
   } else if (c && F.tipo === 'ingreso') { hintA = 'Se suma a lo cobrado en ' + MESES[+mesF.slice(5) - 1]; hintB = plan(mesF, c.id) ? 'Proyectado: ' + fmt(plan(mesF, c.id)) : ''; hc = 'var(--ing)'; }
+  else if (c && usdCat) { const acum = juntado(c) - (F.id ? (S.data.movimientos.find((m) => m.id === F.id) || {}).monto_usd * ((S.data.movimientos.find((m) => m.id === F.id) || {}).tipo === 'retiro' ? -1 : 1) || 0 : 0), u = parseFloat(String(F.usd).replace(',', '.')) || 0; hintA = u && amt ? 'Cotización: ' + fmt(Math.round(amt / u)) + ' por dólar' : (F.tipo === 'retiro' ? 'Sale de ' + c.nombre + ' y vuelve al mes' : 'Se aparta del mes y va a ' + c.nombre); hintB = 'Tenés: ' + fmtU(F.tipo === 'retiro' ? acum - u : acum + u); hc = 'var(--aho)'; }
   else if (c) { const acum = S.data.movimientos.filter((m) => m.categoria === c.id).reduce((a, m) => a + (m.tipo === 'retiro' ? -m.monto : m.monto), 0); hintA = F.tipo === 'retiro' ? 'Sale de ' + c.nombre + ' y vuelve al mes' : 'Se aparta del mes y va a ' + c.nombre; hintB = 'Registrado: ' + fmt(F.tipo === 'retiro' ? acum - amt : acum + amt); hc = 'var(--aho)'; }
   const tipos = [['gasto', 'Gasto'], ['ingreso', 'Ingreso'], ['ahorro', 'Ahorro']];
   const isAho = F.tipo === 'ahorro' || F.tipo === 'retiro';
@@ -831,6 +954,9 @@ function vCargar() {
     ${F.mas ? `<div class="card list" style="padding:2px 14px;max-height:300px;overflow:auto">${todas.map((x) => `<button class="item" data-act="cat" data-id="${x.id}">${catIcon(x, 30)}<span style="flex:1;font-size:14px;font-weight:${x.id === F.cat ? 700 : 500}">${esc(x.nombre)}</span>${x.id === F.cat ? svg('check', 18, 'var(--ok)', 2.4) : ''}</button>`).join('')}<button class="item" data-act="nuevaCatCargar" data-v="${tipoCat}" style="color:var(--tx2)"><span style="width:30px;height:30px;border-radius:10px;border:1px dashed var(--line3);display:flex;align-items:center;justify-content:center;flex:none">${svg('plus', 16, 'currentColor', 2.2)}</span><span style="flex:1;font-size:14px;font-weight:500">Crear otra categoría</span></button></div>`
     : `<div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px">${vis.map((x) => `<button class="cat ${x.id === F.cat ? 'on' : ''}" style="${x.id === F.cat ? 'border-color:' + acc : ''}" data-act="cat" data-id="${x.id}">${svg(x.icono, 18, x.id === F.cat ? col(x.color) : 'var(--mut2)')}<span>${esc(x.nombre)}</span></button>`).join('')}${todas.length > 8 ? `<button class="cat" data-act="mas">${svg('more', 18, 'var(--mut2)', 2.4)}<span>Más</span></button>` : todas.length ? `<button class="cat" data-act="nuevaCatCargar" data-v="${tipoCat}" style="border-style:dashed">${svg('plus', 18, 'var(--mut2)', 2.4)}<span>Nueva</span></button>` : ''}</div>`}
     ${!todas.length ? `<div class="note">${svg('info', 16)}<span>No tenés categorías de este tipo.</span></div><button class="btn sec" style="height:44px;font-size:14px;color:var(--tx)" data-act="nuevaCatCargar" data-v="${tipoCat}">${svg('plus', 16, 'currentColor', 2.4)}Crear categoría</button>` : ''}
+    ${F.tipo === 'gasto' && f2() && tarjetas().length ? `<div class="col" style="gap:6px"><div class="row" style="gap:6px;overflow-x:auto;scrollbar-width:none">${[{ id: '', nombre: 'Efectivo o débito' }, ...tarjetas()].map((t) => `<button class="chip ${(F.tarjeta || '') === t.id ? 'on' : ''}" style="height:32px;padding:0 11px;font-size:13px;flex:none" data-act="pagoCon" data-v="${t.id}">${t.id ? `<i style="width:8px;height:8px;border-radius:50%;background:${col(t.color)}"></i>` : ''}${esc(t.nombre)}</button>`).join('')}</div>
+      ${F.tarjeta ? `<div class="row" style="gap:6px;overflow-x:auto;scrollbar-width:none"><span class="lbl" style="flex:none">Cuotas</span>${[1, 3, 6, 9, 12, 18].map((n) => `<button class="chip ${F.cuotas === n ? 'on' : ''}" style="height:30px;padding:0 11px;font-size:13px;flex:none" data-act="cuotasCon" data-v="${n}">${n === 1 ? '1 pago' : n}</button>`).join('')}</div>` : ''}</div>` : ''}
+    ${usdCat ? `<label style="display:flex;align-items:center;gap:8px;background:var(--card);border-radius:10px;padding:0 12px;height:40px"><span class="lbl" style="flex:none">${F.tipo === 'retiro' ? 'Dólares que vendés' : 'Dólares que comprás'}</span><input data-in="usd" inputmode="decimal" class="num" value="${esc(F.usd)}" placeholder="US$ 0" aria-label="Dólares" style="background:none;border:0;outline:0;flex:1;min-width:0;text-align:right;font-size:16px;font-weight:600"></label>` : ''}
     ${hintA ? `<div class="between" style="background:var(--sunk);border:1px solid var(--line);border-radius:14px;padding:10px 14px;min-height:44px"><span style="font-size:12px;color:var(--mut)">${esc(hintA)}</span><span class="num" style="font-size:14px;font-weight:600;color:${hc};white-space:nowrap">${esc(hintB)}</span></div>` : ''}
     <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:auto">${['1', '2', '3', '4', '5', '6', '7', '8', '9', '000', '0', '⌫'].map((k) => `<button class="key" data-act="key" data-k="${k}" aria-label="${k === '⌫' ? 'Borrar' : k}">${k}</button>`).join('')}</div>
     <div class="savebar row" style="gap:8px">${F.id ? `<button class="btn sec" style="width:auto;padding:0 18px;color:var(--over)" data-act="borrarDesdeCargar">Borrar</button>` : ''}
@@ -841,13 +967,19 @@ function guardarMov() {
   const F = S.f.cargar, amt = parseInt(F.amt || '0', 10);
   if (!amt || !F.cat) return;
   const mov = { id: F.id || uid(), fecha: F.fecha, tipo: F.tipo, categoria: F.cat, monto: amt, nota: F.nota.trim() };
-  const c = catOf(F.cat), sign = F.tipo === 'gasto' || F.tipo === 'retiro' ? '−' : '+';
+  const c = catOf(F.cat);
+  if (f2()) {
+    if (F.tipo === 'gasto' && F.tarjeta) { mov.tarjeta = F.tarjeta; mov.cuotas = F.cuotas > 1 ? F.cuotas : null; }
+    const u = parseFloat(String(F.usd).replace(',', '.'));
+    if ((F.tipo === 'ahorro' || F.tipo === 'retiro') && c.moneda === 'USD') { if (!(u > 0)) { toast('Poné cuántos dólares'); return; } mov.monto_usd = Math.round(u * 100) / 100; }
+  }
+  const sign = F.tipo === 'gasto' || F.tipo === 'retiro' ? '−' : '+';
   const prev = F.id ? { ...S.data.movimientos.find((m) => m.id === F.id) } : null;
   S.f.ultimoTipo = F.tipo === 'retiro' ? 'ahorro' : F.tipo;
   S.f.cargar = null;
   try { navigator.vibrate && navigator.vibrate(12); } catch (e) {}
   if (prev) { enqueue({ a: 'editarMov', mov }); toast('Cambios guardados', () => enqueue({ a: 'editarMov', mov: prev })); }
-  else { enqueue({ a: 'agregarMov', mov }); toast(`Guardado · ${c.nombre} ${sign} ${fmt(amt)}`, () => enqueue({ a: 'borrarMov', id: mov.id })); }
+  else { enqueue({ a: 'agregarMov', mov }); toast(`Guardado · ${c.nombre} ${sign} ${fmt(amt)}${mov.tarjeta ? ' · ' + (tarjetas(true).find((t) => t.id === mov.tarjeta) || {}).nombre + (mov.cuotas ? ' en ' + mov.cuotas + ' cuotas' : '') : ''}${mov.monto_usd ? ' · ' + fmtU(mov.monto_usd) : ''}`, () => enqueue({ a: 'borrarMov', id: mov.id })); }
 }
 function borrarMov(id) {
   const m = S.data.movimientos.find((x) => x.id === id); if (!m) return;
@@ -882,7 +1014,7 @@ function vMovs() {
     const tit = f === hoy ? 'Hoy · ' + DIAS[d.getDay()] + ' ' + d.getDate() : f === ayer ? 'Ayer · ' + DIAS[d.getDay()] + ' ' + d.getDate() : DIAS[d.getDay()] + ' ' + d.getDate() + '/' + (d.getMonth() + 1);
     const tot = dias[f].reduce((a, m) => a + signo(m) * m.monto, 0);
     html += `<section class="col" style="gap:6px"><div class="between" style="padding:0 2px"><span class="lbl" style="text-transform:uppercase;letter-spacing:.06em;font-size:12px">${tit}</span><span class="num" style="font-size:12px;color:var(--mut)">${tot >= 0 ? '+ ' : ''}${fmt(tot)}</span></div>
-      <div class="card list" style="padding:0 14px;border-radius:18px">${dias[f].map((m) => { const c = catOf(m.categoria); const s = signo(m); return `<button class="item" style="height:62px;padding:0" data-act="editMov" data-id="${m.id}">${catIcon(c, 36)}<span class="col" style="flex:1;gap:2px;min-width:0"><span style="font-size:14px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(m.nota || c.nombre)}</span><span class="lbl">${esc(c.nombre)}${m.tipo === 'retiro' ? ' · retiro' : m.tipo === 'ahorro' ? ' · ahorro' : ''}</span></span><span class="num" style="font-size:14px;font-weight:600;color:${m.tipo === 'ingreso' ? 'var(--ing)' : m.tipo === 'gasto' ? 'var(--tx)' : 'var(--aho)'}">${s > 0 ? '+' : '−'} ${fmt(m.monto)}</span></button>`; }).join('')}</div></section>`;
+      <div class="card list" style="padding:0 14px;border-radius:18px">${dias[f].map((m) => { const c = catOf(m.categoria); const s = signo(m); return `<button class="item" style="height:62px;padding:0" data-act="editMov" data-id="${m.id}">${catIcon(c, 36)}<span class="col" style="flex:1;gap:2px;min-width:0"><span style="font-size:14px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(m.nota || c.nombre)}</span><span class="lbl">${esc(c.nombre)}${m.tipo === 'retiro' ? ' · retiro' : m.tipo === 'ahorro' ? ' · ahorro' : ''}${movExtra(m)}</span></span><span class="num" style="font-size:14px;font-weight:600;color:${m.tipo === 'ingreso' ? 'var(--ing)' : m.tipo === 'gasto' ? 'var(--tx)' : 'var(--aho)'}">${s > 0 ? '+' : '−'} ${fmt(m.monto)}</span></button>`; }).join('')}</div></section>`;
   });
   if (keys.length) html += `<span style="font-size:12px;color:var(--mut2);text-align:center">Tocá un movimiento para editarlo o borrarlo</span>`;
   return html + '</div>';
@@ -907,7 +1039,69 @@ function proyMes(m) {
 function vProy() {
   reindex();
   if (!idx.months.size) return `<div class="page">${topbar('<h1 class="h1">Proyección</h1>')}<div class="empty">${svg('trend', 26, 'var(--mut)')}<b>Todavía no hay meses proyectados</b><span style="font-size:14px;color:var(--mut)">Cargá cuánto pensás cobrar y gastar.</span><button class="chip on" data-act="editMes" data-v="${mesActual()}">Cargar el plan de este mes</button></div></div>`;
-  return `<div class="page">${topbar('<h1 class="h1">Proyección</h1>')}${sliderHoriz()}<div id="proyBody" class="col${S.anim ? ' anim' : ''}" style="gap:16px">${proyBody()}</div></div>`;
+  return `<div class="page">${topbar('<h1 class="h1">Proyección</h1>')}${sliderHoriz()}<button class="link" style="align-self:flex-end;margin-top:-6px" data-act="inflacion">${svg('trend', 14, 'currentColor', 2)} Ajustar por inflación</button>${(() => { const n = ajustesInf().length; return n ? `<div class="row" style="justify-content:space-between;gap:10px;background:var(--info-bg);border-radius:12px;padding:10px 12px;margin-top:-4px"><span style="font-size:12px;color:var(--info-tx)">Tenés ${n} ${n === 1 ? 'monto ajustado' : 'montos ajustados'} por inflación</span><button class="link" style="font-size:13px;color:var(--info-tx);white-space:nowrap;flex:none" data-act="quitarInf">Quitar ajuste</button></div>` : ''; })()}<div id="proyBody" class="col${S.anim ? ' anim' : ''}" style="gap:16px">${proyBody()}</div></div>`;
+}
+/* ---------- ajuste por inflación ---------- */
+// Sube los montos planificados un % por mes, acumulado: el primer mes del rango +i, el segundo +(1+i)²−1, etc.
+const INF_GRUPOS = [['ingreso', 'Ingresos'], ['fijo', 'Gastos fijos'], ['variable', 'Gastos variables'], ['cuota', 'Cuotas'], ['ahorro', 'Ahorro']];
+const infGrupo = (c) => (c.tipo === 'ingreso' ? 'ingreso' : c.tipo === 'ahorro' ? 'ahorro' : c.grupo === 'cuota' ? 'cuota' : c.grupo === 'fijo' ? 'fijo' : 'variable');
+function sheetInflacion() {
+  const ms = mesesPlan(), ult = ms[ms.length - 1];
+  S.f.inf = { pct: '', desde: mesSum(mesActual(), 1), hasta: ult > mesActual() ? ult : mesSum(mesActual(), 11), g: { ingreso: true, fijo: true, variable: true, cuota: false, ahorro: false } };
+  S.sheet = sheetInfHtml; renderLayer();
+  datosIndec().then((d) => { const F = S.f.inf; if (!F) return; F.indec = d; if (d && !F.pct) F.pct = pctInf(d.prom3); if (S.sheet === sheetInfHtml) renderLayer(); });
+}
+// Inflación mensual del INDEC, de la API pública y gratis de argentinadatos.com. Se guarda 12 horas en el celular.
+const pctInf = (n) => n.toFixed(1).replace('.', ',');
+async function datosIndec() {
+  const g = ls.get('indec', null);
+  if (g && Date.now() - g.t < 12 * 3600e3) return g.d;
+  try {
+    const ctrl = new AbortController(), to = setTimeout(() => ctrl.abort(), 8000);
+    const r = await fetch('https://api.argentinadatos.com/v1/finanzas/indices/inflacion', { signal: ctrl.signal }); clearTimeout(to);
+    const a = (await r.json()).filter((x) => x && /^\d{4}-\d{2}/.test(x.fecha) && typeof x.valor === 'number').sort((x, y) => (x.fecha < y.fecha ? -1 : 1)).slice(-3);
+    if (a.length < 3) throw new Error('pocos datos');
+    const d = { mes: a[2].fecha.slice(0, 7), ult: a[2].valor, prom3: a.reduce((s, x) => s + x.valor, 0) / 3 };
+    ls.set('indec', { t: Date.now(), d }); return d;
+  } catch (e) { return g ? g.d : null; }
+}
+function infCambios() {
+  const F = S.f.inf, i = parseFloat(String(F.pct).replace(',', '.')) / 100;
+  if (!(i > 0 && i < 1) || !/^\d{4}-\d{2}$/.test(F.desde) || !/^\d{4}-\d{2}$/.test(F.hasta) || F.hasta < F.desde) return null;
+  const meses = mesesEntre(F.desde, F.hasta), out = [];
+  const cs = S.data.categorias.filter((c) => !c.archivada && F.g[infGrupo(c)]);
+  meses.forEach((m, k) => { const f = Math.pow(1 + i, k + 1); cs.forEach((c) => { const v = plan(m, c.id); if (!v) return; const n = Math.round(v * f / 100) * 100; if (n !== v) out.push({ m, c, v, n }); }); });
+  return { meses, out, i };
+}
+function infPreview() {
+  const R = infCambios();
+  if (!R) return '<span style="font-size:12px;color:var(--mut)">Poné el % mensual y el rango de meses para ver cómo queda.</span>';
+  if (!R.out.length) return '<span style="font-size:12px;color:var(--mut)">En ese rango no hay montos planificados de esas categorías.</span>';
+  const fila = (m) => { const xs = R.out.filter((o) => o.m === m); if (!xs.length) return ''; const t = (tipo, k) => xs.filter((o) => (tipo === 'ingreso' ? o.c.tipo === 'ingreso' : o.c.tipo !== 'ingreso')).reduce((s, o) => s + o[k], 0);
+    return `<div class="between" style="font-size:12px;padding:6px 0;border-bottom:1px solid var(--line2)"><span style="width:62px;color:var(--tx2)">${esc(mesNombre(m, true))}</span><span class="num" style="flex:1;text-align:right;color:var(--ing)">${t('ingreso', 'v') ? fmtK(t('ingreso', 'v')) + ' → ' + fmtK(t('ingreso', 'n')) : '—'}</span><span class="num" style="flex:1;text-align:right;color:var(--gas)">${t('gasto', 'v') ? fmtK(t('gasto', 'v')) + ' → ' + fmtK(t('gasto', 'n')) : '—'}</span></div>`; };
+  const ult = Math.pow(1 + R.i, R.meses.length) - 1;
+  return `<div class="col"><div class="between lbl" style="padding-bottom:4px"><span style="width:62px">Mes</span><span style="flex:1;text-align:right">Ingresos</span><span style="flex:1;text-align:right">Gastos y ahorro</span></div>${R.meses.map(fila).join('')}</div>
+    <span style="font-size:12px;color:var(--mut)">${R.out.length} montos cambian. El último mes sube un ${(ult * 100).toFixed(1).replace('.', ',')}% en total. Se redondea a $100.</span>`;
+}
+function sheetInfHtml() {
+  const F = S.f.inf;
+  return `<span class="grab"></span><div class="between"><h2 class="h2" style="font-size:16px;font-weight:700">Ajustar por inflación</h2><button class="iconbtn" style="width:36px;height:36px;border-radius:12px;background:var(--raised);border:0" data-act="closeSheet" aria-label="Cerrar">${svg('x', 16, 'currentColor', 2.2)}</button></div>
+    <span style="font-size:12px;color:var(--mut);line-height:1.45">Sube lo planificado un % por mes, acumulado.</span>
+    ${F.indec ? `<div class="col" style="gap:6px"><div class="row" style="gap:6px;flex-wrap:wrap"><button class="chip ${F.pct === pctInf(F.indec.prom3) ? 'on' : ''}" style="height:32px;font-size:13px;${F.pct === pctInf(F.indec.prom3) ? '' : 'background:var(--sunk)'}" data-act="infUsar" data-v="${pctInf(F.indec.prom3)}">Promedio 3 meses: ${pctInf(F.indec.prom3)}%</button><button class="chip ${F.pct === pctInf(F.indec.ult) ? 'on' : ''}" style="height:32px;font-size:13px;${F.pct === pctInf(F.indec.ult) ? '' : 'background:var(--sunk)'}" data-act="infUsar" data-v="${pctInf(F.indec.ult)}">Último mes (${esc(mesNombre(F.indec.mes, true).toLowerCase())}): ${pctInf(F.indec.ult)}%</button></div><span style="font-size:11px;color:var(--mut)">Datos del INDEC (vía argentinadatos.com). Podés cambiar el % a mano.</span></div>`
+      : F.indec === undefined ? '<span style="font-size:12px;color:var(--mut)">Buscando la última inflación del INDEC…</span>' : '<span style="font-size:12px;color:var(--mut)">No se pudo traer el dato del INDEC: poné el % a mano.</span>'}
+    <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px"><label class="fld" style="grid-column:1/-1"><span class="lbl">% de inflación por mes</span><input data-inf="pct" inputmode="decimal" class="num" value="${esc(F.pct)}" placeholder="2,5"></label><label class="fld"><span class="lbl">Desde</span><input type="month" style="min-width:0" data-inf="desde" value="${F.desde}"></label><label class="fld"><span class="lbl">Hasta</span><input type="month" style="min-width:0" data-inf="hasta" value="${F.hasta}"></label></div>
+    <div class="col" style="gap:8px"><span class="lbl">Qué ajustar</span><div class="row" style="flex-wrap:wrap;gap:6px">${INF_GRUPOS.map(([k, l]) => `<button class="chip ${F.g[k] ? 'on' : ''}" style="${F.g[k] ? '' : 'background:var(--sunk)'}" data-act="infG" data-v="${k}" aria-pressed="${!!F.g[k]}">${l}</button>`).join('')}</div>
+    <span style="font-size:12px;color:var(--mut)">Las cuotas suelen ser fijas en pesos: por eso vienen sin tildar.</span></div>
+    <div id="infPrev" class="col" style="gap:6px">${infPreview()}</div>
+    <div class="row savebar" style="gap:8px"><button class="btn sec" style="width:auto;padding:0 16px;font-size:14px" data-act="closeSheet">Cancelar</button><button class="btn pri" data-act="infAplicar">Aplicar</button></div>`;
+}
+function infAplicar() {
+  const R = infCambios();
+  if (!R || !R.out.length) { toast('No hay nada para ajustar'); return; }
+  const ops = R.out.map((o) => { const prev = esInf(o.m, o.c.id) ? origInf(o.m, o.c.id) : null; return { a: 'fijarPresupuesto', categoria: o.c.id, monto: o.n, desde: o.m, hasta: o.m, nota: NOTA_INF + '|' + (prev !== null ? prev : o.v) }; });
+  const deshacer = R.out.map((o) => ({ a: 'fijarPresupuesto', categoria: o.c.id, monto: o.v, desde: o.m, hasta: o.m, nota: notaPlan(o.m, o.c.id) }));
+  S.sheet = null; S.f.inf = null; enqueue(...ops);
+  toast(`Ajustados ${ops.length} montos`, () => { enqueue(...deshacer); toast('Ajuste deshecho'); });
 }
 const hzTxt = (N) => (N === 1 ? 'Este mes' : 'Próximos ' + N + ' meses');
 const hzRango = (N) => { const d = mesActual(); return N === 1 ? mesNombre(d) : mesNombre(d, true) + ' → ' + mesNombre(mesSum(d, N - 1), true); };
@@ -1003,11 +1197,20 @@ function proyBody() {
   ${hitos.length || alertas.length ? `<div class="col" style="gap:8px">${hitos.slice(0, 5).map((h) => `<div class="row" style="background:var(--card);border-radius:16px;padding:10px 12px"><span class="num" style="font-size:12px;font-weight:600;color:var(--info-tx);width:56px;flex-shrink:0">${mesNombre(h.m, true)}</span><span style="font-size:12px;color:var(--tx2)">${esc(h.t)}</span></div>`).join('')}
     ${alertas.map((a) => `<div class="row" style="align-items:flex-start;background:var(--card);border-radius:16px;padding:10px 12px">${svg('warn', 16, 'var(--warn)', 2)}<span style="font-size:12px;color:var(--tx2);line-height:1.4">¿Error de tipeo? ${esc(a.c.nombre)} en ${esc(mesNombre(a.mes, true))} figura <b class="num">${fmt(a.v)}</b>; lo normal es ${fmt(a.med)}.</span></div>`).join('')}</div>` : ''}
   <section class="col" style="gap:10px"><div class="between"><h2 class="h2">Mes a mes</h2><span class="lbl">Tocá un mes para editarlo</span></div>
-    ${R.map((o) => `<button class="card col" style="padding:14px 16px;gap:10px;text-align:left;width:100%" data-act="editMes" data-v="${o.m}">
-      <div class="between"><span class="row" style="gap:8px"><b style="font-size:15px">${esc(mesNombre(o.m))}</b>${o.m === desde ? '<span class="tag" style="background:var(--ok-bg);color:var(--ok)">Este mes</span>' : ''}${o.est ? '<span class="tag">Estimado</span>' : ''}</span>${svg('edit', 16, 'var(--mut2)', 2)}</div>
-      <div class="col" style="gap:5px">${[['Ingresos', o.ing, 'var(--ing)'], ['Gastos', o.gas, 'var(--gas)']].concat(o.aho ? [[o.aho < 0 ? 'Sacás de ahorro' : 'Ahorro', Math.abs(o.aho), 'var(--aho)']] : []).map(([l, v, c]) => `<div class="between" style="font-size:13px"><span class="row" style="gap:7px;color:var(--tx2)"><i style="width:7px;height:7px;border-radius:2px;background:${c}"></i>${l}</span><span class="num" style="color:var(--tx2)">${fmt(v)}</span></div>`).join('')}</div>
-      <div class="between" style="border-top:1px solid var(--line2);padding-top:9px"><span class="lbl">Disponible</span><span class="num" style="font-size:17px;font-weight:700;color:${o.disp < 0 ? 'var(--over)' : 'var(--ok)'}">${fmt(o.disp)}</span></div>
-      <div class="between" style="margin-top:-4px"><span class="lbl">Ahorro acumulado</span><span class="num" style="font-size:14px;font-weight:600;color:var(--aho)">${fmt(o.acAho)}</span></div></button>`).join('')}</section>`;
+    ${R.map((o) => { const h = o.m === mesActual() ? hoyCard() : null; return `<button class="card col" style="padding:14px 16px;gap:10px;text-align:left;width:100%" data-act="editMes" data-v="${o.m}">
+      <div class="between"><span class="row" style="gap:8px"><b style="font-size:15px">${esc(mesNombre(o.m))}</b>${o.m === desde ? '<span class="tag" style="background:var(--ok-bg);color:var(--ok)">Este mes</span>' : ''}${o.est ? '<span class="tag">Estimado</span>' : ''}${!o.est && S.data.categorias.some((c) => esInf(o.m, c.id)) ? tagInf : ''}</span>${svg('edit', 16, 'var(--mut2)', 2)}</div>
+      <div class="col" style="gap:5px">${(h ? h.filas : [['Ingresos', o.ing, 'var(--ing)'], ['Gastos', o.gas, 'var(--gas)']].concat(o.aho ? [[o.aho < 0 ? 'Sacás de ahorro' : 'Ahorro', Math.abs(o.aho), 'var(--aho)']] : [])).map(([l, v, c]) => `<div class="between" style="font-size:13px"><span class="row" style="gap:7px;color:var(--tx2)"><i style="width:7px;height:7px;border-radius:2px;background:${c}"></i>${l}</span><span class="num" style="color:var(--tx2)">${fmt(v)}</span></div>`).join('')}</div>
+      <div class="between" style="border-top:1px solid var(--line2);padding-top:9px"><span class="lbl">${h ? 'Disponible hoy' : 'Disponible'}</span><span class="num" style="font-size:17px;font-weight:700;color:${(h ? h.disp : o.disp) < 0 ? 'var(--over)' : 'var(--ok)'}">${fmt(h ? h.disp : o.disp)}</span></div>
+      <div class="between" style="margin-top:-4px"><span class="lbl">Ahorro acumulado</span><span class="num" style="font-size:14px;font-weight:600;color:var(--aho)">${fmt(o.acAho)}</span></div></button>`; }).join('')}</section>`;
+}
+// Mes en curso en "Mes a mes": lo real (cobrado, gastado, lo que falta pagar de fijos) en vez de lo proyectado.
+// Da lo mismo que "Para gastar hasta fin de mes" de Inicio.
+function hoyCard() {
+  const r = resumen(mesActual()), porPagar = r.fijEff - r.fijReal;
+  const filas = [['Cobrado', r.ingReal, 'var(--ing)'], ['Gastado', r.gasReal, 'var(--gas)']];
+  if (porPagar > 0) filas.push(['Fijos y cuotas por pagar', porPagar, 'var(--gas)']);
+  if (r.ahoEff) filas.push([r.ahoEff < 0 ? 'Sacás de ahorro' : 'Ahorro', Math.abs(r.ahoEff), 'var(--aho)']);
+  return { filas, disp: r.libreCobrado };
 }
 
 /* ---------- análisis ---------- */
@@ -1167,9 +1370,10 @@ function vCats() {
     <button class="btn pri" style="margin-left:auto;width:auto;height:40px;padding:0 14px;font-size:14px;border-radius:12px" data-act="editCat" data-id="">${svg('plus', 16, 'currentColor', 2.6)}Nueva</button></header>
   <h2 class="h2" style="margin-top:4px">Categorías</h2>
   <div class="seg" style="grid-template-columns:repeat(3,1fr)">${[['gasto', 'Gastos'], ['ingreso', 'Ingresos'], ['ahorro', 'Ahorros']].map(([k, l]) => `<button class="${tab === k ? 'on' : ''}" data-act="catTab" data-v="${k}">${l}</button>`).join('')}</div>
-  <div class="between" style="padding:0 2px"><span class="lbl">${lista.length} ${lista.length === 1 ? 'categoría' : 'categorías'}</span><span class="lbl">Proyectado en ${MESES[+mes.slice(5) - 1]}</span></div>
+  <div class="between" style="padding:0 2px"><span class="lbl">${lista.length} ${lista.length === 1 ? 'categoría' : 'categorías'}</span><span class="lbl">Presupuestado en ${MESES[+mes.slice(5) - 1]}</span></div>
   <div class="card list" style="padding:2px 14px">${lista.map((c) => `<button class="item" data-act="editCat" data-id="${c.id}">${catIcon(c, 32)}<span class="row" style="flex:1;gap:8px;min-width:0"><span style="font-size:14px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(c.nombre)}</span><span style="font-size:12px;font-weight:600;color:var(--mut);background:var(--raised);border-radius:6px;padding:2px 6px">${grupoTxt[c.grupo] || c.grupo}</span></span><span class="num" style="font-size:14px;font-weight:600;color:var(--tx2)">${plan(mes, c.id) ? fmt(plan(mes, c.id)) : '—'}</span>${svg('edit', 16, 'var(--mut2)', 2)}</button>`).join('') || '<span class="item" style="color:var(--mut);font-size:14px">No hay categorías.</span>'}</div>
-  ${arch.length ? `<div class="col" style="gap:8px"><span class="lbl">Archivadas</span>${arch.map((c) => `<div class="row" style="background:var(--sunk);border:1px dashed var(--line3);border-radius:14px;padding:10px 14px">${svg('archive', 18, 'var(--mut)')}<span style="flex:1;font-size:14px;color:var(--tx2)">${esc(c.nombre)}</span><button data-act="restaurarCat" data-id="${c.id}" class="link">Restaurar</button></div>`).join('')}</div>` : ''}
+  ${arch.length ? `<div class="col" style="gap:8px"><span class="lbl">Archivadas</span>${arch.map((c) => `<div class="row" style="background:var(--sunk);border:1px dashed var(--line3);border-radius:14px;padding:10px 14px">${svg('archive', 18, 'var(--mut)')}<span style="flex:1;font-size:14px;color:var(--tx2)">${esc(c.nombre)}</span>${puedeBorrarCat() ? `<button data-act="borrarCat" data-id="${c.id}" class="link" style="color:var(--over);margin-right:6px">Borrar</button>` : ''}<button data-act="restaurarCat" data-id="${c.id}" class="link">Restaurar</button></div>`).join('')}</div>` : ''}
+  ${f2() ? seccionTarjetas() : ''}
   <section class="card col" style="padding:16px;gap:12px;margin-top:8px"><span style="font-size:16px;font-weight:600">Apariencia</span>
     <div class="seg" style="grid-template-columns:repeat(3,1fr)" role="radiogroup" aria-label="Tema">${[['auto', 'Automático'], ['light', 'Claro'], ['dark', 'Oscuro']].map(([k, l]) => `<button role="radio" aria-checked="${S.tema === k}" class="${S.tema === k ? 'on' : ''}" data-act="tema" data-v="${k}">${l}</button>`).join('')}</div>
     <span style="font-size:12px;color:var(--mut);line-height:1.4">${S.tema === 'auto' ? 'Sigue el modo claro u oscuro de tu iPhone.' : 'Si la barra de la hora no cambia de color, cerrá y volvé a abrir la app.'}</span></section>
@@ -1179,6 +1383,56 @@ function vCats() {
     <div class="between">${statusDot()}<span class="lbl">${S.lastSync ? 'Última: ' + new Date(S.lastSync).toLocaleString('es-AR', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''}</span></div>
     <div class="row" style="gap:8px"><button class="btn sec" style="height:42px;font-size:14px" data-act="sync">${svg('sync', 16, 'currentColor', 2)}Sincronizar</button>${S.cfg && S.cfg.mode === 'supabase' ? `<button class="btn sec" style="height:42px;font-size:14px" data-act="cambiarPass">${svg('lock', 16, 'currentColor', 2)}Contraseña</button>` : S.cfg && S.cfg.url === 'demo' ? '' : `<button class="btn sec" style="height:42px;font-size:14px" data-act="cambiarClave">${svg('lock', 16, 'currentColor', 2)}Cambiar clave</button>`}</div>
     <button style="font-size:12px;color:var(--mut);text-align:left" data-act="${S.cfg && S.cfg.mode === 'supabase' ? 'cerrarSesion' : 'desconectar'}">${S.cfg && S.cfg.mode === 'supabase' ? 'Cerrar sesión' : S.cfg && S.cfg.url === 'demo' ? 'Salir de la demo' : 'Desconectar este celular'}</button></section></div>`;
+}
+/* ---------- tarjetas de crédito ---------- */
+function seccionTarjetas() {
+  const ts = tarjetas(true);
+  return `<section class="card col" style="padding:16px;gap:10px;margin-top:8px"><div class="between"><span style="font-size:16px;font-weight:600">Tarjetas de crédito</span><button class="link" data-act="editTarjeta" data-id="">${svg('plus', 14, 'currentColor', 2.4)} Agregar</button></div>
+    ${ts.length ? `<div class="list">${ts.map((t) => `<button class="item" data-act="editTarjeta" data-id="${esc(t.id)}" style="${t.archivada ? 'opacity:.55' : ''}"><span class="ico" style="background:${tint(t.color)};color:${col(t.color)}">${svg('card', 18)}</span><span class="col" style="flex:1;gap:1px;text-align:left"><span style="font-size:14px;font-weight:600">${esc(t.nombre)}${t.archivada ? ' · archivada' : ''}</span><span style="font-size:12px;color:var(--mut)">Cierra el ${t.cierre} · vence el ${t.vence}</span></span>${svg('edit', 16, 'var(--mut2)', 2)}</button>`).join('')}</div>`
+      : '<span style="font-size:12px;color:var(--mut);line-height:1.45">Si pagás con tarjeta, agregala acá. Al cargar un gasto vas a poder elegirla (y las cuotas), y el gasto cuenta en el mes en que vence el resumen, que es cuando sale la plata.</span>'}</section>`;
+}
+function sheetTarjeta(id) {
+  const t = id ? { ...tarjetas(true).find((x) => x.id === id) } : { id: '', nombre: '', cierre: '', vence: '', color: SWATCHES[2], archivada: false };
+  S.f.tj = t;
+  S.sheet = () => { const T = S.f.tj; return `<span class="grab"></span><div class="between"><h2 class="h2" style="font-size:16px;font-weight:700">${T.id ? 'Editar tarjeta' : 'Nueva tarjeta'}</h2><button class="iconbtn" style="width:36px;height:36px;border-radius:12px;background:var(--raised);border:0" data-act="closeSheet" aria-label="Cerrar">${svg('x', 16, 'currentColor', 2.2)}</button></div>
+    <label class="fld"><span class="lbl">Nombre</span><input data-tj="nombre" value="${esc(T.nombre)}" placeholder="Ej. Visa Galicia" maxlength="40"></label>
+    <div class="grid2"><label class="fld"><span class="lbl">Día de cierre</span><input data-tj="cierre" inputmode="numeric" class="num" value="${esc(String(T.cierre))}" placeholder="25"></label><label class="fld"><span class="lbl">Día de vencimiento</span><input data-tj="vence" inputmode="numeric" class="num" value="${esc(String(T.vence))}" placeholder="5"></label></div>
+    <span id="tjAyuda" style="font-size:12px;color:var(--mut);line-height:1.45">${tjAyuda()}</span>
+    <div class="col" style="gap:8px"><span class="lbl">Color</span><div class="row" style="gap:8px;flex-wrap:wrap">${SWATCHES.map((h) => `<button data-act="tjColor" data-v="${h}" aria-label="Color ${h}" style="width:30px;height:30px;border-radius:10px;background:${col(h)};box-shadow:0 0 0 ${T.color === h ? 3 : 0}px var(--tx)"></button>`).join('')}</div></div>
+    <div class="row savebar" style="gap:10px">${T.id ? `<button class="btn sec" style="width:auto;padding:0 16px" data-act="archivarTarjeta">${svg('archive', 16, 'currentColor', 2)}${T.archivada ? 'Restaurar' : 'Archivar'}</button>` : ''}<button class="btn pri" data-act="guardarTarjeta">Guardar</button></div>`; };
+  renderLayer();
+}
+function tjAyuda() {
+  const T = S.f.tj, c = +T.cierre, v = +T.vence;
+  if (!(c >= 1 && c <= 31 && v >= 1 && v <= 31)) return 'Los dos días están en el resumen de la tarjeta. Si cambian un poco cada mes, poné los de costumbre.';
+  const ej = venceResumen(T, mesActual() + '-' + pad(Math.min(c, 28)));
+  return `Lo que compres hasta el ${c} lo pagás el ${v} de ${MESES[+ej.slice(5) - 1]}; lo que compres después, al mes siguiente.`;
+}
+function guardarTarjeta(archivar) {
+  const T = { ...S.f.tj }; T.nombre = String(T.nombre).trim();
+  if (!T.nombre) { toast('Poné un nombre'); return; }
+  T.cierre = parseInt(T.cierre, 10); T.vence = parseInt(T.vence, 10);
+  if (!(T.cierre >= 1 && T.cierre <= 31) || !(T.vence >= 1 && T.vence <= 31)) { toast('Revisá los días: van del 1 al 31'); return; }
+  if (!T.id) T.id = T.nombre.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) + '-' + uid().slice(-4);
+  if (archivar) T.archivada = !T.archivada;
+  S.sheet = null; S.f.tj = null; enqueue({ a: 'guardarTarjeta', t: T });
+  toast(archivar ? (T.archivada ? T.nombre + ' archivada' : T.nombre + ' restaurada') : 'Tarjeta guardada');
+}
+// Borrar del todo una categoría archivada: solo si no tiene movimientos (para no perder historia).
+const puedeBorrarCat = () => !!(S.cfg && (S.cfg.mode === 'supabase' || S.cfg.url === 'demo'));
+function borrarCat(id) {
+  const c = catOf(id), n = S.data.movimientos.filter((m) => m.categoria === id).length;
+  if (n) { toast(`${c.nombre} tiene ${n} ${n === 1 ? 'movimiento' : 'movimientos'}: no se puede borrar`); return; }
+  S.sheet = () => `<span class="grab"></span><h2 class="h2" style="font-size:16px">¿Borrar ${esc(c.nombre)}?</h2>
+    <span style="font-size:14px;color:var(--tx2);line-height:1.45">Se borra para siempre, junto con lo que tenía planificado en cada mes. No se puede deshacer.</span>
+    <div class="row" style="gap:8px"><button class="btn sec" data-act="closeSheet">Cancelar</button><button class="btn" style="background:var(--over);color:#fff" data-act="borrarCatOk" data-id="${esc(id)}">Borrar</button></div>`;
+  renderLayer();
+}
+function borrarCatOk(id) {
+  const c = catOf(id), ms = mesesPlan().filter((m) => plan(m, id) !== 0), ops = [];
+  if (ms.length) ops.push({ a: 'fijarPresupuesto', categoria: id, monto: 0, desde: ms[0], hasta: ms[ms.length - 1] });
+  ops.push({ a: 'borrarCat', id });
+  S.sheet = null; enqueue(...ops); toast(c.nombre + ' borrada');
 }
 function mesesGrilla() { const a = mesActual(); return mesesEntre(a, mesSum(a, 23)); }
 function sheetCat(id, tipoNuevo) {
@@ -1205,6 +1459,9 @@ function sheetCat(id, tipoNuevo) {
         : E.modo === 'adelante' ? `<label class="fld"><span class="lbl">Desde</span><input type="month" data-ce="desde" value="${E.desde}"></label>`
         : `<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px">${mesesGrilla().map((m) => { const on = E.sel.includes(m), p = C.id ? plan(m, C.id) : 0; return `<button data-act="ceMes" data-v="${m}" aria-pressed="${on}" style="height:48px;border-radius:12px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;font-size:12px;font-weight:600;background:${on ? 'var(--ok-bg)' : 'var(--sunk)'};border:1px solid ${on ? 'var(--ok-bd)' : 'var(--line)'};color:${on ? 'var(--ok)' : 'var(--mut)'}">${esc(mesNombre(m, true))}<span class="num" style="font-size:11px;font-weight:500;color:var(--mut)">${p ? fmtK(p) : '—'}</span></button>`; }).join('')}</div>`}
       <span style="font-size:12px;color:var(--mut)">${ayuda}</span></div>`}
+    ${C.tipo === 'ahorro' && f2() ? `<div class="col" style="gap:8px"><span class="lbl">Moneda</span><div class="seg" style="grid-template-columns:1fr 1fr;background:var(--sunk)">${[['ARS', 'Pesos'], ['USD', 'Dólares']].map(([k, l]) => `<button class="${(C.moneda || 'ARS') === k ? 'on' : ''}" data-act="ceMoneda" data-v="${k}">${l}</button>`).join('')}</div>
+      ${C.moneda === 'USD' ? `<span style="font-size:12px;color:var(--mut);line-height:1.4">Al apartar vas a poner los pesos que salen del mes y los dólares que compraste.${C.id && S.data.movimientos.some((m) => m.categoria === C.id && !m.monto_usd) ? ' Lo que ya cargaste antes queda sin dólares: editalo si querés sumarlo.' : ''}</span>` : ''}
+      <label class="fld"><span class="lbl">Meta de ahorro${C.moneda === 'USD' ? ' en dólares' : ''} (opcional)</span><input data-ce="objetivo" inputmode="numeric" class="num" value="${C.objetivo ? fmtN(+C.objetivo) : ''}" placeholder="${C.moneda === 'USD' ? 'US$ 0' : '$ 0'}"></label></div>` : ''}
     <div class="col" style="gap:8px"><span class="lbl">Color e ícono</span><div class="row" style="gap:8px;flex-wrap:wrap">${SWATCHES.map((h) => `<button data-act="ceColor" data-v="${h}" aria-label="Color ${h}" style="width:30px;height:30px;border-radius:10px;background:${col(h)};box-shadow:0 0 0 ${C.color === h ? 3 : 0}px var(--tx)"></button>`).join('')}</div>
     <div class="row" style="gap:6px;flex-wrap:wrap">${ICON_NAMES.map((n) => `<button data-act="ceIcon" data-v="${n}" aria-label="Ícono ${n}" style="width:36px;height:36px;border-radius:10px;display:flex;align-items:center;justify-content:center;background:${C.icono === n ? tint(C.color) : 'var(--sunk)'};border:1px solid ${C.icono === n ? C.color : 'transparent'};color:${C.icono === n ? C.color : 'var(--mut2)'}">${svg(n, 18)}</button>`).join('')}</div></div>
     <div class="row" style="gap:10px">${C.id ? `<button class="btn sec" style="width:auto;padding:0 16px" data-act="archivarCat" data-id="${C.id}">${svg('archive', 16, 'currentColor', 2)}Archivar</button>` : ''}<button class="btn pri" data-act="guardarCat">Guardar</button></div>
@@ -1285,7 +1542,7 @@ function sheetMes(m) {
 }
 function sheetMesHtml() {
   const P = S.f.pm, m = P.m, todas = P.lista.concat(P.nuevas);
-  const fila = (c) => { const v = P.vals[c.id], ci = cuotaInfo(c, m); return `<div class="item" style="padding:8px 0;gap:10px">${catIcon(c, 30)}<span class="col" style="flex:1;min-width:0;gap:1px"><span style="font-size:14px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(c.nombre)}</span>${ci && ci.activa ? `<span class="lbl">Cuota ${ci.n} de ${ci.t}</span>` : ''}</span>${c.tipo === 'ahorro' ? `<button data-act="pmSigno" data-id="${c.id}" class="chip" style="height:30px;padding:0 10px;font-size:12px;background:var(--sunk)">${P.neg[c.id] ? 'Saco' : 'Aparto'}</button>` : ''}<input data-pm="${c.id}" inputmode="numeric" class="num" value="${v ? fmtN(v) : ''}" placeholder="0" aria-label="Monto de ${esc(c.nombre)}" style="width:112px;text-align:right;background:var(--sunk);border:1px solid var(--line);border-radius:10px;padding:9px 10px;font-weight:600;outline:0"><button data-act="pmQuitar" data-id="${c.id}" aria-label="Quitar ${esc(c.nombre)} de este mes" style="width:30px;height:36px;display:flex;align-items:center;justify-content:center;color:var(--mut2)">${svg('x', 16, 'currentColor', 2)}</button></div>`; };
+  const fila = (c) => { const v = P.vals[c.id], ci = cuotaInfo(c, m); return `<div class="item" style="padding:8px 0;gap:10px">${catIcon(c, 30)}<button class="col" data-act="pmAj" data-id="${c.id}" style="flex:1;min-width:0;gap:1px;text-align:left" aria-label="Sumar o restar a ${esc(c.nombre)}"><span style="font-size:14px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%">${esc(c.nombre)}</span><span class="lbl">${ci && ci.activa ? `Cuota ${ci.n} de ${ci.t} · ` : ''}${esInf(m, c.id) && v === P.orig[c.id] ? '<span style="color:var(--info-tx)">Ajustado por inflación</span>' : '± sumar o restar'}</span></button>${c.tipo === 'ahorro' ? `<button data-act="pmSigno" data-id="${c.id}" class="chip" style="height:30px;padding:0 10px;font-size:12px;background:var(--sunk)">${P.neg[c.id] ? 'Saco' : 'Aparto'}</button>` : ''}<input data-pm="${c.id}" inputmode="numeric" class="num" value="${v ? fmtN(v) : ''}" placeholder="0" aria-label="Monto de ${esc(c.nombre)}" style="width:112px;text-align:right;background:var(--sunk);border:1px solid var(--line);border-radius:10px;padding:9px 10px;font-weight:600;outline:0"><button data-act="pmQuitar" data-id="${c.id}" aria-label="Quitar ${esc(c.nombre)} de este mes" style="width:30px;height:36px;display:flex;align-items:center;justify-content:center;color:var(--mut2)">${svg('x', 16, 'currentColor', 2)}</button></div>${P.aj === c.id ? `<div class="row" style="gap:6px;padding:2px 0 10px 36px"><input data-pmajv inputmode="numeric" class="num" value="${P.ajv ? fmtN(+P.ajv) : ''}" placeholder="Monto" aria-label="Monto a sumar o restar" style="flex:1;min-width:0;max-width:140px;text-align:right;background:var(--sunk);border:1px solid var(--line3);border-radius:10px;padding:9px 10px;font-weight:600;outline:0"><button class="chip" style="height:36px;padding:0 11px;background:var(--sunk);color:var(--gas)" data-act="pmAjOk" data-s="-1">− Restar</button><button class="chip" style="height:36px;padding:0 11px;background:var(--sunk);color:var(--ing)" data-act="pmAjOk" data-s="1">+ Sumar</button></div>` : ''}`; };
   const grupo = (tipo, titulo) => { const cs = todas.filter((c) => c.tipo === tipo && P.vis.includes(c.id)); return cs.length ? `<div class="col" style="gap:6px"><span class="lbl">${titulo}</span><div class="card list" style="padding:0 6px 0 12px;border-radius:16px">${cs.map(fila).join('')}</div></div>` : ''; };
   const libres = todas.filter((c) => !c.archivada && !P.vis.includes(c.id));
   const agregar = P.agregar ? `<div class="card col" style="padding:14px;gap:12px">
@@ -1301,7 +1558,7 @@ function sheetMesHtml() {
     ${grupo('ingreso', 'Ingresos')}${grupo('gasto', 'Gastos')}${grupo('ahorro', 'Ahorro')}
     ${!P.vis.length ? '<span style="font-size:14px;color:var(--mut);text-align:center;padding:8px 0">Este mes no tiene partidas.</span>' : ''}
     ${agregar}
-    <span style="font-size:12px;color:var(--mut)">Los cambios son solo para ${esc(mesNombre(m).toLowerCase())}. Para cambiar varios meses a la vez, editá la categoría en Ajustes.</span>
+    <span style="font-size:12px;color:var(--mut)">Tocá el nombre de una partida para sumarle o restarle un monto. En la compu también podés escribir "+20000" o "-5000" en el monto. Los cambios son solo para ${esc(mesNombre(m).toLowerCase())}. Para cambiar varios meses a la vez, editá la categoría en Ajustes.</span>
     <div class="row savebar" style="gap:8px"><button class="btn sec" style="width:auto;padding:0 16px;font-size:14px;white-space:nowrap" data-act="irMes" data-v="${m}">Ver mes</button><button class="btn pri" data-act="guardarMes">Guardar</button></div>`;
 }
 function pmTotales() {
@@ -1310,6 +1567,21 @@ function pmTotales() {
   const disp = ing - gas - aho, c = (l, v, k) => `<div class="col" style="gap:2px;min-width:0"><span class="lbl">${l}</span><span class="num" style="font-size:14px;font-weight:600;color:${k}">${fmt(v)}</span></div>`;
   return `<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px">${c('Ingresos', ing, 'var(--ing)')}${c('Gastos', gas, 'var(--gas)')}${c('Ahorro', aho, 'var(--aho)')}</div>
     <div class="between" style="border-top:1px solid var(--line);margin-top:10px;padding-top:10px"><span class="lbl">Disponible</span><span class="num" style="font-size:20px;font-weight:700;color:${disp < 0 ? 'var(--over)' : 'var(--ok)'}">${fmt(disp)}</span></div>`;
+}
+// "770000+50000" o "+50000" / "-5000" en un monto del plan: suma o resta (lo que empieza con signo se aplica al valor que había).
+function pmExpr(el) {
+  const P = S.f.pm, id = el.dataset.pm, raw = el.value.replace(/\./g, '').replace(/\s/g, '');
+  if (!/[+\-]/.test(raw)) return;
+  const t = raw.match(/[+\-]?\d+/g) || [];
+  let tot = /^[+\-]/.test(raw) ? Math.abs(P.vals[id] || 0) : 0;
+  t.forEach((x) => { tot += +x; });
+  pmFijar(id, tot);
+}
+function pmFijar(id, abs) {
+  const P = S.f.pm, v = Math.max(0, Math.min(9999999999, Math.round(abs)));
+  P.vals[id] = v * (P.neg[id] ? -1 : 1);
+  const i = document.querySelector(`[data-pm="${id}"]`); if (i) i.value = v ? fmtN(v) : '';
+  const t = document.getElementById('pmTot'); if (t) t.innerHTML = pmTotales();
 }
 function pmEnfocar(id) { setTimeout(() => { const i = document.querySelector(`[data-pm="${id}"]`); if (i) { i.focus(); i.scrollIntoView({ block: 'center', behavior: 'smooth' }); } }, 60); }
 function pmCrear() {
@@ -1547,7 +1819,7 @@ function iniciarDemo() {
   S.data = D; S.queue = []; idx.dirty = true; save(); S.f = {}; go('inicio');
 }
 const actions = {
-  catsIniciales: () => { enqueue(...CATS_INICIALES.map(([id, nombre, tipo, grupo, color, icono], i) => ({ a: 'guardarCat', cat: { id, nombre, tipo, grupo, color, icono, orden: i + 1, archivada: false } }))); toast('Listo. Cargá cuánto ganás y gastás por mes en Ajustes'); },
+  catsIniciales: () => { enqueue(...CATS_INICIALES.filter(([id]) => id !== 'dolares' || f2()).map(([id, nombre, tipo, grupo, color, icono], i) => ({ a: 'guardarCat', cat: { id, nombre, tipo, grupo, color, icono, orden: i + 1, archivada: false, moneda: id === 'dolares' ? 'USD' : 'ARS' } }))); toast('Listo. Cargá cuánto ganás y gastás por mes en Ajustes'); },
   cerrarSesion: () => { S.sheet = () => `<span class="grab"></span><h2 class="h2">¿Cerrar sesión?</h2><p style="margin:0;font-size:14px;color:var(--tx2);line-height:1.5">Tus datos quedan guardados en la nube.${S.queue.length ? ' <b style="color:var(--warn)">Ojo: hay ' + S.queue.length + ' cambios sin enviar que se van a perder.</b>' : ''}</p><div class="row" style="gap:8px"><button class="btn sec" data-act="closeSheet">Cancelar</button><button class="btn" style="background:var(--err-bg);color:var(--over);border:1px solid var(--err-bd)" data-act="confirmCerrarSesion">Cerrar sesión</button></div>`; renderLayer(); },
   confirmCerrarSesion: async () => { try { await sb().auth.signOut(); } catch (e) {} ['cfg', 'data', 'queue', 'lastSync', 'nombre', 'favs', 'dismiss'].forEach((k) => localStorage.removeItem('fin.' + k)); location.reload(); },
   cambiarPass: () => { S.sheet = () => `<span class="grab"></span><h2 class="h2">Cambiar contraseña</h2><label class="fld"><span class="lbl">Contraseña nueva (mínimo 8)</span><input type="password" autocomplete="new-password" data-in="nuevaPass"></label><button class="btn pri" data-act="guardarPass">Guardar</button>`; renderLayer(); },
@@ -1562,10 +1834,17 @@ const actions = {
   ceMes: (el) => { const E = S.f.ce, m = el.dataset.v; E.sel = E.sel.includes(m) ? E.sel.filter((x) => x !== m) : [...E.sel, m]; E.tocado = true; renderLayer(); },
   histPdf: (el) => entregar(pdfDesdeCanvas(dibujarBalance(el.dataset.v)), 'resumen-' + el.dataset.v + '.pdf'),
   histImg: (el) => entregar(pngDesdeCanvas(dibujarBalance(el.dataset.v)), 'resumen-' + el.dataset.v + '.png'),
+  inflacion: () => sheetInflacion(),
+  infG: (el) => { const g = S.f.inf.g; g[el.dataset.v] = !g[el.dataset.v]; renderLayer(); },
+  infAplicar: () => infAplicar(),
+  quitarInf: () => quitarInflacion(),
+  infUsar: (el) => { S.f.inf.pct = el.dataset.v; renderLayer(); },
   horizonte: (el) => { S.horizonte = +el.dataset.v; ls.set('horizonte', S.horizonte); S.f.tip = null; render(); },
   tip: (el) => { const t = { c: el.dataset.c, i: +el.dataset.i }; S.f.tip = S.f.tip && S.f.tip.c === t.c && S.f.tip.i === t.i ? null : t; const b = $('#proyBody'); if (b) { b.classList.remove('anim'); b.innerHTML = proyBody(); } },
   pmQuitar: (el) => { const P = S.f.pm, id = el.dataset.id; P.vals[id] = 0; P.vis = P.vis.filter((x) => x !== id); renderLayer(); },
   pmAgregar: () => { S.f.pm.agregar = !S.f.pm.agregar; renderLayer(); },
+  pmAj: (el) => { const P = S.f.pm; P.aj = P.aj === el.dataset.id ? null : el.dataset.id; P.ajv = ''; renderLayer(); if (P.aj) setTimeout(() => { const i = document.querySelector('[data-pmajv]'); if (i) i.focus(); }, 40); },
+  pmAjOk: (el) => { const P = S.f.pm, v = +P.ajv || 0, id = P.aj; if (!v) { toast('Poné el monto'); return; } const antes = Math.abs(P.vals[id] || 0); pmFijar(id, antes + v * +el.dataset.s); P.aj = null; P.ajv = ''; renderLayer(); },
   pmAdd: (el) => { const P = S.f.pm, id = el.dataset.id; if (!P.vis.includes(id)) P.vis.push(id); P.agregar = false; renderLayer(); pmEnfocar(id); },
   pmnTipo: (el) => { S.f.pm.nn.tipo = el.dataset.v; renderLayer(); },
   pmCrear: () => pmCrear(),
@@ -1577,7 +1856,7 @@ const actions = {
   irMes: (el) => { S.sheet = null; S.mes = el.dataset.v; go('inicio'); },
   sync: () => { S.error = null; flush(); },
   nuevo: () => abrirCargar(),
-  editMov: (el) => abrirCargar(S.data.movimientos.find((m) => m.id === el.dataset.id)),
+  editMov: (el) => { S.sheet = null; abrirCargar(S.data.movimientos.find((m) => m.id === el.dataset.id)); },
   cerrarCargar: () => { S.f.cargar = null; renderLayer(); },
   tipo: (el) => { const F = S.f.cargar, v = el.dataset.v; const was = F.tipo === 'retiro' ? 'ahorro' : F.tipo; F.tipo = v; const now = v === 'retiro' ? 'ahorro' : v; if (was !== now) F.cat = defaultCat(v); F.mas = false; renderLayer(); },
   cat: (el) => { S.f.cargar.cat = el.dataset.id; S.f.cargar.mas = false; renderLayer(); },
@@ -1607,6 +1886,21 @@ const actions = {
   compartir: () => entregar(pngDesdeCanvas(dibujarReporte(repCfg())), 'reporte.png'),
   catTab: (el) => { S.f.catTab = el.dataset.v; render(); },
   editCat: (el) => sheetCat(el.dataset.id || null),
+  detalle: (el) => sheetDetalle(el.dataset.v),
+  crearUsd: () => {
+    if (cats('ahorro', true).some((c) => c.moneda === 'USD')) return;
+    const id = 'dolares-' + uid().slice(-4);
+    enqueue({ a: 'guardarCat', cat: { id, nombre: 'Dólares', tipo: 'ahorro', grupo: 'meta', color: '#7CF2B5', icono: 'wallet', orden: S.data.categorias.length + 1, archivada: false, moneda: 'USD', cuota_n: '', cuota_total: '', cuota_mes: '' } });
+    toast('Listo: cuenta en dólares creada. Cargala desde Ahorro', () => enqueue({ a: 'borrarCat', id }));
+  },
+  detAb: (el) => { const D = S.f.det; D.ab = D.ab === el.dataset.id ? null : el.dataset.id; renderLayer(); },
+  editTarjeta: (el) => sheetTarjeta(el.dataset.id || null),
+  tjColor: (el) => { S.f.tj.color = el.dataset.v; renderLayer(); },
+  guardarTarjeta: () => guardarTarjeta(false),
+  archivarTarjeta: () => guardarTarjeta(true),
+  pagoCon: (el) => { const F = S.f.cargar; F.tarjeta = el.dataset.v || null; if (!F.tarjeta) F.cuotas = 1; renderLayer(); },
+  cuotasCon: (el) => { S.f.cargar.cuotas = +el.dataset.v; renderLayer(); },
+  ceMoneda: (el) => { S.f.ce.c.moneda = el.dataset.v; S.f.ce.c.objetivo = null; renderLayer(); },
   closeSheet: () => { S.sheet = null; renderLayer(); },
   ceColor: (el) => { S.f.ce.c.color = el.dataset.v; renderLayer(); },
   ceIcon: (el) => { S.f.ce.c.icono = el.dataset.v; renderLayer(); },
@@ -1615,13 +1909,15 @@ const actions = {
   archivarCat: (el) => {
     // Al archivar, se saca su monto desde el mes que viene (el pasado y este mes quedan), así no sigue restando en Inicio ni en la Proyección.
     const id = el.dataset.id, desde = mesSum(mesActual(), 1), futuros = mesesPlan().filter((m) => m >= desde && plan(m, id) !== 0);
-    const tramos = []; futuros.forEach((m) => { const v = plan(m, id), t = tramos[tramos.length - 1]; if (t && t.monto === v && mesSum(t.hasta, 1) === m) t.hasta = m; else tramos.push({ a: 'fijarPresupuesto', categoria: id, monto: v, desde: m, hasta: m }); });
+    const tramos = []; futuros.forEach((m) => { const v = plan(m, id), t = tramos[tramos.length - 1]; if (t && t.monto === v && mesSum(t.hasta, 1) === m) t.hasta = m; else tramos.push({ a: 'fijarPresupuesto', categoria: id, monto: v, desde: m, hasta: m, nota: notaPlan(m, id) }); });
     S.sheet = null;
     const ops = [{ a: 'archivarCat', id, archivada: true }];
     if (futuros.length) ops.push({ a: 'fijarPresupuesto', categoria: id, monto: 0, desde, hasta: futuros[futuros.length - 1] });
     enqueue(...ops);
     toast(futuros.length ? 'Categoría archivada · saqué su monto desde ' + mesNombre(desde).toLowerCase() : 'Categoría archivada', () => enqueue({ a: 'archivarCat', id, archivada: false }, ...tramos.map((t) => ({ ...t }))));
   },
+  borrarCat: (el) => borrarCat(el.dataset.id),
+  borrarCatOk: (el) => borrarCatOk(el.dataset.id),
   restaurarCat: (el) => { enqueue({ a: 'archivarCat', id: el.dataset.id, archivada: false }); toast('Categoría restaurada'); },
   cambiarClave: () => { S.sheet = () => `<span class="grab"></span><h2 class="h2" style="font-size:16px">Cambiar clave</h2><label class="fld"><span class="lbl">Clave nueva</span><input type="password" data-in="nuevaClave" placeholder="Pegala acá"></label><button class="btn pri" data-act="guardarClave">Guardar</button>`; renderLayer(); },
   guardarClave: () => { const k = (S.f.nuevaClave || '').trim(); if (k.length < 30) { toast('La clave está incompleta'); return; } S.cfg = { ...S.cfg, key: k }; ls.set('cfg', S.cfg); S.sheet = null; S.error = null; flush(); toast('Clave actualizada'); },
@@ -1658,6 +1954,7 @@ document.addEventListener('input', (e) => {
     const k = el.dataset.in;
     if (k === 'q') { S.f.q = el.value; const pos = el.selectionStart; render(); const n = document.querySelector('[data-in="q"]'); if (n) { n.focus(); n.setSelectionRange(pos, pos); } }
     else if (k === 'nota') S.f.cargar.nota = el.value;
+    else if (k === 'usd' && S.f.cargar) { S.f.cargar.usd = el.value.replace(/[^\d,]/g, '').slice(0, 12); renderLayer(); const n = document.querySelector('[data-in="usd"]'); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }
     else if (k === 'horiz') { const N = +el.value; S.horizonte = N; ls.set('horizonte', N); S.f.tip = null; el.style.setProperty('--p', ((N - 1) / 23 * 100).toFixed(2) + '%'); el.setAttribute('aria-valuetext', hzTxt(N)); $('#hzTxt').textContent = hzTxt(N); $('#hzRango').textContent = hzRango(N); document.querySelectorAll('.hzticks button').forEach((b) => b.classList.toggle('on', +b.dataset.v === N)); const pb = $('#proyBody'); pb.classList.remove('anim'); pb.innerHTML = proyBody(); }
     else if (k === 'fecha') { if (el.value) { S.f.cargar.fecha = el.value; renderLayer(); } }
     else if (k === 'repDesde') { repCfg().desde = el.value; render(); }
@@ -1668,6 +1965,10 @@ document.addEventListener('input', (e) => {
   }
   if (el.dataset.pmn === 'monto' && S.f.pm) { const d = el.value.replace(/\D/g, '').slice(0, 10); S.f.pm.nn.monto = d; el.value = d ? fmtN(+d) : ''; }
   else if (el.dataset.pmn && S.f.pm) S.f.pm.nn.nombre = el.value;
+  if (el.dataset.tj && S.f.tj) { const k = el.dataset.tj; S.f.tj[k] = k === 'nombre' ? el.value : el.value.replace(/\D/g, '').slice(0, 2); if (k !== 'nombre') el.value = S.f.tj[k]; const a = document.getElementById('tjAyuda'); if (a) a.textContent = tjAyuda(); }
+  if (el.dataset.inf && S.f.inf) { S.f.inf[el.dataset.inf] = el.dataset.inf === 'pct' ? el.value.replace(/[^\d,.]/g, '').slice(0, 5) : el.value; if (el.dataset.inf === 'pct') el.value = S.f.inf.pct; const pv = document.getElementById('infPrev'); if (pv) pv.innerHTML = infPreview(); }
+  if (el.dataset.pmajv !== undefined && S.f.pm) { const d = el.value.replace(/\D/g, '').slice(0, 10); S.f.pm.ajv = d; el.value = d ? fmtN(+d) : ''; }
+  if (el.dataset.pm && S.f.pm && /\d[+\-]|^[+\-]/.test(el.value.replace(/\./g, ''))) return; // "+20000": se calcula al salir del campo
   if (el.dataset.pm && S.f.pm) {
     const P = S.f.pm, id = el.dataset.pm, d = el.value.replace(/\D/g, '').slice(0, 10);
     P.vals[id] = (+d || 0) * (P.neg[id] ? -1 : 1); el.value = d ? fmtN(+d) : '';
@@ -1676,6 +1977,7 @@ document.addEventListener('input', (e) => {
   if (el.dataset.ce && S.f.ce) {
     const k = el.dataset.ce, E = S.f.ce;
     if (k === 'nombre') E.c.nombre = el.value;
+    else if (k === 'objetivo') { const d = el.value.replace(/\D/g, '').slice(0, 12); E.c.objetivo = d ? +d : null; el.value = d ? fmtN(+d) : ''; }
     else if (k === 'monto') { const d = el.value.replace(/\D/g, '').slice(0, 10); E.monto = d; E.montoTocado = true; E.tocado = true; el.value = d ? fmtN(+d) : ''; }
     else if (k === 'cn' || k === 'ct') { const d = el.value.replace(/\D/g, '').slice(0, 3); E[k] = d; el.value = d; }
     else if (k === 'cm') E.cm = el.value;
@@ -1692,7 +1994,10 @@ function cambioMesCat(k, v, redibujar) {
   if (redibujar) renderLayer();
 }
 document.addEventListener('change', (e) => {
-  const el = e.target; if (el.type !== 'month' && el.type !== 'date') return;
+  const el = e.target;
+  if (el.dataset.pm && S.f.pm) { pmExpr(el); return; }
+  if (el.dataset.inf && S.f.inf && el.type === 'month') { S.f.inf[el.dataset.inf] = el.value; const pv = document.getElementById('infPrev'); if (pv) pv.innerHTML = infPreview(); return; }
+  if (el.type !== 'month' && el.type !== 'date') return;
   if (el.dataset.ce && S.f.ce) { if (el.dataset.ce === 'cm') { S.f.ce.cm = el.value; const cr = document.getElementById('cuotaRes'); if (cr) cr.innerHTML = cuotaResumen(); } else cambioMesCat(el.dataset.ce, el.value, true); }
   else if (el.dataset.in === 'fecha' && el.value && S.f.cargar) { S.f.cargar.fecha = el.value; renderLayer(); }
   else if (el.dataset.in === 'repDesde') { repCfg().desde = el.value; render(); }
