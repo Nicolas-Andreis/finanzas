@@ -1733,17 +1733,60 @@ function plInput(el) {
   if (rs && !rs.contains(document.activeElement)) rs.innerHTML = plResHtml();
   else { const c = document.getElementById('plCuentas'); if (c) c.innerHTML = plCuentasHtml(plCuentas(P), plTotales(P)); }
 }
+// Compartir el plan como imagen (pensada para verse bien en WhatsApp). En la compu se descarga.
+function dibujarPlan(P) {
+  const T = plTotales(P), cu = plCuentas(P), [tl] = PL_TIPOS[P.tipo] || PL_TIPOS.otro, D = P.datos;
+  const items = (D.items || []).filter((i) => plMonto(i)).map((i) => {
+    let det = '';
+    if (i.k === 'x' && nPl(i.cant)) det = dec(nPl(i.cant)) + ' ' + (i.uni || 'u.') + ' × ' + fmt(nPl(i.precio));
+    else if (i.k === 'n' && nPl(i.kml)) det = dec(nPl(i.km) / nPl(i.kml)) + ' litros · ' + fmtN(nPl(i.km)) + ' km';
+    return { n: i.nombre || 'Gasto', det, m: plMonto(i) };
+  });
+  if (T.imp) items.push({ n: 'Imprevistos (10%)', det: '', m: T.imp });
+  const W = 1080, M = 72, filasH = items.reduce((a, i) => a + (i.det ? 92 : 70), 0);
+  const cuentasH = T.gente.length > 1 ? 150 + Math.max(1, cu.length) * 56 : 0;
+  const H = 520 + (T.N > 1 ? 50 : 0) + 90 + (items.length ? filasH : 70) + cuentasH + 150;
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const g = cv.getContext('2d'), F = (w, z) => `${w} ${z}px "Segoe UI", Inter, -apple-system, Roboto, Arial, sans-serif`;
+  const txt = (t, x, y, font, color, align) => { g.font = font; g.fillStyle = color; g.textAlign = align || 'left'; g.fillText(t, x, y); g.textAlign = 'left'; };
+  const corta = (t, font, max) => { g.font = font; if (g.measureText(t).width <= max) return t; while (t.length > 1 && g.measureText(t + '…').width > max) t = t.slice(0, -1); return t + '…'; };
+  const linea = (y, color, gr) => { g.fillStyle = color; g.fillRect(M, Math.round(y), W - 2 * M, gr || 2); };
+  const TX = '#111111', MUT = '#6B6B6B', VERDE = '#0E5C3A', FONDO = '#F3F5F4';
+  g.fillStyle = '#FFFFFF'; g.fillRect(0, 0, W, H);
+  g.fillStyle = VERDE; g.fillRect(0, 0, W, 14);
+  txt(tl.toUpperCase(), M, 100, F(700, 26), VERDE);
+  txt(corta(P.nombre, F(700, 58), W - 2 * M), M, 170, F(700, 58), TX);
+  txt(fechaPl(P), M, 220, F(400, 32), MUT);
+  // total
+  g.fillStyle = FONDO; g.beginPath(); if (g.roundRect) g.roundRect(M, 260, W - 2 * M, 210 + (T.N > 1 ? 50 : 0), 28); else g.rect(M, 260, W - 2 * M, 210 + (T.N > 1 ? 50 : 0)); g.fill();
+  txt('TOTAL DEL PLAN', M + 40, 320, F(600, 24), MUT);
+  txt(fmt(T.total), M + 40, 410, F(700, 84), TX);
+  let y = 452;
+  if (T.N > 1) { txt('Entre ' + T.N + ' personas: ' + fmt(T.porPersona) + ' cada una', M + 40, y + 6, F(600, 32), VERDE); y += 50; }
+  y += 90;
+  // gastos
+  txt('GASTOS', M, y, F(700, 24), MUT); y += 22; linea(y, '#DDDDDD', 2);
+  if (!items.length) { y += 56; txt('Todavía sin gastos cargados.', M, y, F(400, 30), MUT); y += 14; }
+  items.forEach((i) => {
+    const alto = i.det ? 92 : 70, base = y + 46;
+    txt(corta(i.n, F(500, 32), W - 2 * M - 300), M, base, F(500, 32), TX);
+    txt(fmt(i.m), W - M, base, F(600, 32), TX, 'right');
+    if (i.det) txt(corta(i.det, F(400, 25), W - 2 * M - 300), M, base + 34, F(400, 25), MUT);
+    y += alto; linea(y, '#EEEEEE', 2);
+  });
+  // cuentas
+  if (T.gente.length > 1) {
+    y += 80; txt('CÓMO DIVIDIMOS', M, y, F(700, 24), MUT); y += 22; linea(y, '#DDDDDD', 2);
+    y += 52; txt('Le toca a cada uno: ' + fmt(Math.round(T.total / T.gente.length)), M, y, F(600, 32), TX);
+    if (cu.length) cu.forEach((x) => { y += 56; txt(corta(`${x.de} le pasa ${fmt(x.m)} a ${x.a}`, F(400, 30), W - 2 * M), M, y, F(400, 30), TX); });
+    else { y += 56; txt('✓ Están todos a mano', M, y, F(500, 30), VERDE); }
+  }
+  txt('Hecho con Finanzas', W / 2, H - 56, F(400, 24), '#9A9A9A', 'center');
+  return cv;
+}
 function plCompartir() {
-  const P = S.f.pl, T = plTotales(P), cu = plCuentas(P), [tl] = PL_TIPOS[P.tipo] || PL_TIPOS.otro;
-  const lineas = [`${P.nombre} (${fechaPl(P).toLowerCase()})`, ''];
-  P.datos.items.filter((i) => plMonto(i)).forEach((i) => lineas.push(`• ${i.nombre || 'Gasto'}: ${fmt(plMonto(i))}`));
-  if (T.imp) lineas.push(`• Imprevistos (10%): ${fmt(T.imp)}`);
-  lineas.push('', `Total: ${fmt(T.total)}`);
-  if (T.N > 1) lineas.push(`Somos ${T.N}: ${fmt(T.porPersona)} cada uno`);
-  if (cu.length) { lineas.push('', 'Cuentas:'); cu.forEach((x) => lineas.push(`${x.de} le pasa ${fmt(x.m)} a ${x.a}`)); }
-  const txt = lineas.join('\n');
-  if (navigator.share) navigator.share({ title: tl + ': ' + P.nombre, text: txt }).catch(() => {});
-  else window.open('https://wa.me/?text=' + encodeURIComponent(txt), '_blank', 'noopener');
+  const P = S.f.pl, nombre = 'plan-' + (P.nombre || 'plan').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) + '.png';
+  try { entregar(pngDesdeCanvas(dibujarPlan(P)), nombre); } catch (e) { toast('No pude armar la imagen'); }
 }
 function plCat() {
   const P = S.f.pl, D = P.datos, T = plTotales(P); if (!T.total) { toast('Primero cargá los gastos del plan'); return; }
